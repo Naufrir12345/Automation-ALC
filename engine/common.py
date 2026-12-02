@@ -87,7 +87,7 @@ def sanitize_csv_cell(value):
 
 def set_log_file(path):
     global _LOG_FILE
-    _LOG_FILE = Path(path)
+    _LOG_FILE = Path(path) if path is not None else None
 
 
 def get_log_file():

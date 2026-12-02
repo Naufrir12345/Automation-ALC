@@ -39,9 +39,10 @@ except ImportError:
 from engine import period as P  # noqa: E402
 from engine.common import (log, header, ask_yes, set_log_file, get_log_file, pause_for_user,  # noqa: E402
                            BrowserSession, google_signed_out, validate_https_url, sanitize_token,
-                           safe_resolve_under)
+                           safe_resolve_under, format_bar, status_line, clear_status_line, spinner_char)
 from engine.alc_download import AlcDownloader  # noqa: E402
 from engine.drive_upload import make_drive, category_of, CATEGORIES  # noqa: E402
+from engine.network import NetworkManager, is_network_error  # noqa: E402
 from engine.sheet_update import SheetUpdater  # noqa: E402
 
 APP = "Automation ALC System"
@@ -389,12 +390,16 @@ def run_once(args, c, *, interactive, daemon_mode=False, slot_tag=None, cached_p
     t0 = time.time()
     drive_info = None
 
+    net = NetworkManager(c, check_alc=steps["download"], check_google=(steps["upload"] or steps["sheet"] or auto_mode))
+    if not net.recover_if_needed("mulai sesi"):
+        raise RuntimeError("Koneksi jaringan ke ALC/Google terputus dan failover Wi-Fi belum pulih.")
+
     with sync_playwright() as p:
         sess = BrowserSession(p, c, headless=getattr(c, "BROWSER_HEADLESS", False), slowmo=args.slowmo)
         page = sess  # semua modul memakai sesi yang bisa pulih otomatis
         try:
-            sheet = SheetUpdater(c, page, interactive and not daemon_mode, err_dir)
-            drive = make_drive(c, page, interactive and not daemon_mode, err_dir) \
+            sheet = SheetUpdater(c, page, interactive and not daemon_mode, err_dir, net=net)
+            drive = make_drive(c, page, interactive and not daemon_mode, err_dir, net=net) \
                 if (steps["upload"] or steps["sheet"] or auto_mode) else None
             target_tab, label = None, default_label
 
@@ -440,8 +445,8 @@ def run_once(args, c, *, interactive, daemon_mode=False, slot_tag=None, cached_p
 
             # ---------- 1. DOWNLOAD
             if steps["download"]:
-                header("TAHAP 1  Download data VIN dari ALC")
-                dl = AlcDownloader(c, page, password, run_dir)
+                header("TAHAP 1/3  Download data VIN dari ALC")
+                dl = AlcDownloader(c, page, password, run_dir, net=net)
                 if auto_mode and drive_info is not None:
                     res, serials = dl.run_auto(
                         drive_info["start"],
@@ -462,15 +467,15 @@ def run_once(args, c, *, interactive, daemon_mode=False, slot_tag=None, cached_p
 
             # ---------- 2. UPLOAD
             if steps["upload"] and drive is not None:
-                header(f"TAHAP 2  Upload ke Google Drive - periode '{label}'")
+                header(f"TAHAP 2/3  Upload ke Google Drive - periode '{label}'")
                 groups, incomplete = collect_upload_files(run_dir, serials, c)
                 if incomplete:
                     summary["warnings"].append(f"{len(incomplete)} VIN tidak di-upload (file belum lengkap): {', '.join(incomplete)}")
                     log(f"   ! {len(incomplete)} VIN tidak lengkap, tidak di-upload: {', '.join(incomplete)}")
-                for cat in CATEGORIES:
+                for idx_cat, cat in enumerate(CATEGORIES, 1):
                     files = groups[cat]
                     if not files:
-                        log(f"{cat:8}: tidak ada file")
+                        log(f"{format_bar(idx_cat, len(CATEGORIES), 12)} {cat:8}: tidak ada file")
                         summary["upload"][cat] = {"folder": None, "ok": 0, "skip": 0, "fail": []}
                         continue
                     handle, fname, created = drive.resolve_folder(cat, label, wk_start, wk_end,
@@ -491,13 +496,13 @@ def run_once(args, c, *, interactive, daemon_mode=False, slot_tag=None, cached_p
                     summary["upload"][cat] = {"folder": fname, "ok": 0 if args.dry_run else len(ok), "skip": already,
                                               "fail": fail, "dry": len(ok) if args.dry_run else 0}
                     if args.dry_run:
-                        log(f"{cat:8}: DRY RUN - TIDAK di-upload. Rencana: {', '.join(ok) or '-'}")
+                        log(f"{format_bar(idx_cat, len(CATEGORIES), 12)} {cat:8}: DRY RUN - TIDAK di-upload. Rencana: {', '.join(ok) or '-'}")
                     else:
-                        log(f"{cat:8}: berhasil {len(ok)}{f' | GAGAL {len(fail)}: {fail}' if fail else ''}")
+                        log(f"{format_bar(idx_cat, len(CATEGORIES), 12)} {cat:8}: berhasil {len(ok)}{f' | GAGAL {len(fail)}: {fail}' if fail else ''}")
 
             # ---------- 3. SHEET
             if steps["sheet"] and target_tab:
-                header(f"TAHAP 3  Update spreadsheet - sheet '{target_tab}'")
+                header(f"TAHAP 3/3  Update spreadsheet - sheet '{target_tab}'")
                 sheet.open()
                 sheet.activate(target_tab)
                 log(f"Sheet aktif: '{sheet.active_tab() or target_tab}'")
@@ -567,6 +572,7 @@ def run_once(args, c, *, interactive, daemon_mode=False, slot_tag=None, cached_p
 
 
 def _daemon_log(daemon_log_path, msg):
+    clear_status_line()
     line = f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}"
     print(line, flush=True)
     try:
@@ -583,38 +589,56 @@ def run_daemon(args, c):
     allowed_days = list(getattr(c, "SCHEDULE_DAYS", [0, 1, 2, 3, 4]))
     slots = parse_schedule_times(getattr(c, "SCHEDULE_TIMES", ["07:30", "16:30"]))
     grace = int(getattr(c, "SCHEDULE_GRACE_MINUTES", 15))
+    retry_count = max(0, int(getattr(c, "DAEMON_RETRY_ON_FAIL_COUNT", 2)))
+    retry_delay = max(10, int(getattr(c, "DAEMON_RETRY_DELAY_SEC", 120)))
     out_root = safe_resolve_under(c.BASE_DIR, c.OUTPUT_DIR, "OUTPUT_DIR")
     daemon_log_path = out_root / "daemon.log"
+    net = NetworkManager(c, check_alc=True, check_google=True)
 
     header(f"{APP} v{VERSION} - MODE NUC 24/7 (DAEMON)")
     days_txt = ", ".join(DAY_NAMES_ID[d] for d in sorted(allowed_days) if 0 <= d <= 6)
     times_txt = ", ".join(label for _, _, label in slots)
     _daemon_log(daemon_log_path, f"Jadwal aktif   : {days_txt} pukul {times_txt} ({getattr(c, 'SCHEDULE_TIMEZONE', 'Asia/Jakarta')})")
     _daemon_log(daemon_log_path, f"Mode file      : {'REPLACE (selalu timpa)' if getattr(c, 'FORCE_REPLACE', True) else 'RESUME'}")
+    if net.enabled and net.primary_ssid:
+        _daemon_log(daemon_log_path, f"Failover Wi-Fi : AKTIF (utama: {net.primary_ssid}, cadangan: {net.backup_ssid or '-'})")
     _daemon_log(daemon_log_path, "Tekan Ctrl+C kapan saja untuk menghentikan layanan.")
 
     cached_pwd = resolve_password(c, not args.skip_download and args.only not in ("upload", "sheet"))
     executed = set()
 
     def execute_slot(slot_tag, now_dt):
-        try:
-            rc = run_once(args, c, interactive=False, daemon_mode=True,
-                          slot_tag=slot_tag, cached_password=cached_pwd, now_dt=now_dt)
-            _daemon_log(daemon_log_path, f"Sesi [{slot_tag}] selesai (exit code={rc}).")
-        except KeyboardInterrupt:
-            raise
-        except Exception as exc:
-            _daemon_log(daemon_log_path, f"Sesi [{slot_tag}] GAGAL: {type(exc).__name__}: {str(exc).splitlines()[0]}")
+        for attempt in range(retry_count + 1):
+            tag = slot_tag if attempt == 0 else f"{slot_tag}_retry{attempt}"
             try:
-                import traceback
-                log_file = get_log_file()
-                if log_file:
-                    with open(log_file, "a", encoding="utf-8") as fh:
-                        traceback.print_exc(file=fh)
-            except Exception:
-                pass
-        finally:
-            set_log_file(None)
+                rc = run_once(args, c, interactive=False, daemon_mode=True,
+                              slot_tag=tag, cached_password=cached_pwd, now_dt=now_dt)
+                _daemon_log(daemon_log_path, f"Sesi [{tag}] selesai (exit code={rc}).")
+                if rc == 0:
+                    return
+                ok_net, _ = net.check_connectivity()
+                if ok_net or attempt >= retry_count:
+                    return
+                _daemon_log(daemon_log_path, f"Sesi [{tag}] ada kegagalan & jaringan bermasalah -> coba ulang {retry_delay} dtk...")
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:
+                _daemon_log(daemon_log_path, f"Sesi [{tag}] GAGAL: {type(exc).__name__}: {str(exc).splitlines()[0]}")
+                try:
+                    import traceback
+                    log_file = get_log_file()
+                    if log_file:
+                        with open(log_file, "a", encoding="utf-8") as fh:
+                            traceback.print_exc(file=fh)
+                except Exception:
+                    pass
+                if attempt >= retry_count or not (is_network_error(exc) or not net.check_connectivity()[0]):
+                    return
+                _daemon_log(daemon_log_path, f"Gangguan jaringan/server -> menunggu {retry_delay} dtk lalu coba ulang ({attempt + 1}/{retry_count})...")
+            finally:
+                set_log_file(None)
+            time.sleep(retry_delay)
+            net.recover_if_needed(f"daemon retry {slot_tag}")
 
     if args.run_now:
         now_dt = datetime.now(tz)
@@ -632,12 +656,19 @@ def run_daemon(args, c):
             _daemon_log(daemon_log_path,
                         f"Menunggu jadwal berikutnya: {day_id} {slot_dt:%d %b %Y %H:%M} "
                         f"(~{hrs} jam {mins} menit lagi)...")
+            tick = 0
             while True:
                 now_dt = datetime.now(tz)
                 remaining = (slot_dt - now_dt).total_seconds()
                 if remaining <= 0:
+                    clear_status_line()
                     break
-                time.sleep(min(30, remaining))
+                r_int = int(remaining)
+                rh, rrem = divmod(r_int, 3600)
+                rm, rs = divmod(rrem, 60)
+                status_line(f"Menunggu {day_id} {slot_key[1]} WIB | sisa {rh:02d}:{rm:02d}:{rs:02d} {spinner_char(tick)}")
+                tick += 1
+                time.sleep(min(5, remaining))
         executed.add(slot_key)
         slot_tag = slot_key[1].replace(":", "")
         _daemon_log(daemon_log_path, f"Memulai jadwal {DAY_NAMES_ID[slot_dt.weekday()]} {slot_key[1]}...")

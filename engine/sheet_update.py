@@ -21,7 +21,9 @@ from playwright.sync_api import TimeoutError as PWTimeout
 
 from engine import period as P
 from engine.common import (MS, log, first_present, visible, rx, pause_for_user, safe_screenshot,
-                           google_signed_out, validate_https_url)
+                           google_signed_out, validate_https_url,
+                           status_line, clear_status_line, spinner_char)
+from engine.network import is_network_error
 
 RE_RUNNING = re.compile(r"(Menjalankan skrip|Running script)", re.I)
 
@@ -66,11 +68,12 @@ def norm(s):
 
 
 class SheetUpdater:
-    def __init__(self, cfg, page, interactive=True, err_dir=None):
+    def __init__(self, cfg, page, interactive=True, err_dir=None, net=None):
         self.c = cfg
         self.sess = page   # BrowserSession (atau Page biasa)
         self.interactive = interactive
         self.err_dir = Path(err_dir) if err_dir else Path(".")
+        self.net = net
         self.spreadsheet_url = validate_https_url(
             cfg.SPREADSHEET_URL, "SPREADSHEET_URL", allowed_hosts={"docs.google.com"}
         )
@@ -81,6 +84,17 @@ class SheetUpdater:
 
     # ------------------------------------------------------------ buka & sheet
     def open(self):
+        for attempt in range(2):
+            try:
+                self._open_once()
+                return
+            except Exception as e:
+                if attempt == 0 and self.net is not None and is_network_error(e):
+                    self.net.recover_if_needed("Sheet open")
+                    continue
+                raise
+
+    def _open_once(self):
         page = self.page
         log("Membuka spreadsheet ALC_Recap_VIN... (biasanya 10-60 detik)")
         page.goto(self.spreadsheet_url, wait_until="domcontentloaded")
@@ -88,8 +102,10 @@ class SheetUpdater:
         t0 = time.time()
         last_note = 0
         logins = 0
+        tick = 0
         while time.time() - t0 < self.c.TIMEOUT_SHEET_LOAD:
             if "accounts.google.com" in page.url:
+                clear_status_line()
                 logins += 1
                 if logins > 3:
                     break
@@ -98,11 +114,10 @@ class SheetUpdater:
                 t0 = time.time()
                 continue
             try:
-                # Tidak menunggu "terlihat": spreadsheet ini punya sheet tersembunyi (mis. Data_Dasar_*)
-                # yang tab-nya ada di halaman tapi tidak tampil.
                 if names.count() > 0 and any(n.strip() for n in names.all_inner_texts()):
                     time.sleep(2)
                     if google_signed_out(page):
+                        clear_status_line()
                         logins += 1
                         safe_screenshot(page, self.err_dir / "sheet_belum_login.png")
                         if logins > 3:
@@ -113,6 +128,7 @@ class SheetUpdater:
                         page.goto(self.spreadsheet_url, wait_until="domcontentloaded")
                         t0 = time.time()
                         continue
+                    clear_status_line()
                     log(f"Spreadsheet termuat ({len(self.tab_names(False))} sheet, "
                         f"{len(self.tab_names(True))} terlihat).")
                     return
@@ -120,14 +136,18 @@ class SheetUpdater:
             except Exception:
                 body = ""
             if re.search(r"(Anda memerlukan akses|You need access|Minta akses|Request access)", body, re.I):
+                clear_status_line()
                 safe_screenshot(page, self.err_dir / "sheet_access.png")
                 raise RuntimeError("Akun Google di browser program tidak punya akses ke spreadsheet. "
                                    "Jalankan login.bat dan login dengan akun yang benar.")
             el = time.time() - t0
+            status_line(f"Memuat spreadsheet {spinner_char(tick)} ({el:.0f}/{self.c.TIMEOUT_SHEET_LOAD} dtk)...")
+            tick += 1
             if el - last_note >= 15:
                 log(f"   ... menunggu spreadsheet termuat ({el:.0f} dtk)")
                 last_note = el
             time.sleep(1)
+        clear_status_line()
         if google_signed_out(page):
             raise RuntimeError("Browser program belum login Google (spreadsheet). Jalankan login.bat, login, lalu ulangi.")
         safe_screenshot(page, self.err_dir / "sheet_load.png")
@@ -239,11 +259,15 @@ class SheetUpdater:
     def wait_dialog(self, timeout_sec):
         t0 = time.time()
         last_note = 0
+        tick = 0
         while time.time() - t0 < timeout_sec:
             d, txt = self.find_dialog()
             if d is not None:
+                clear_status_line()
                 return d, txt
             el = time.time() - t0
+            status_line(f"Menunggu Apps Script {spinner_char(tick)} ({el:.0f}/{timeout_sec:.0f} dtk)...")
+            tick += 1
             if el - last_note >= 30:
                 running = False
                 try:
@@ -253,6 +277,7 @@ class SheetUpdater:
                 log(f"   ... menunggu skrip ({el:.0f} dtk){' - skrip masih berjalan' if running else ''}")
                 last_note = el
             time.sleep(1.5)
+        clear_status_line()
         return None, None
 
     def press(self, dialog, *labels):

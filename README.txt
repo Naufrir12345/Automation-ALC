@@ -86,5 +86,7 @@ JIKA ADA MASALAH
                                     atau akhiri msedge.exe di Task Manager.
 "GAGAL: ... Login ... Google"    -> jalankan login.bat lagi.
 Langkah Drive/Sheet gagal        -> kirim screenshot di folder _errors + log_proses.txt.
+Failover Wi-Fi otomatis (NUC)    -> isi WIFI_FAILOVER_ENABLED=1, WIFI_PRIMARY_SSID/PASSWORD,
+                                    dan WIFI_BACKUP_SSID/PASSWORD di file .env lokal.
 Opsi lebih stabil untuk upload   -> pasang Google Drive for Desktop, lalu di config.py set
                                     DRIVE_MODE = "local" dan isi DRIVE_LOCAL_FOLDERS.

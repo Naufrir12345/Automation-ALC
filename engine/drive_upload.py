@@ -23,7 +23,9 @@ from playwright.sync_api import TimeoutError as PWTimeout
 
 from engine import period as P
 from engine.common import (MS, log, first_present, visible, rx, pause_for_user, safe_screenshot,
-                           google_signed_out, validate_https_url, safe_filename, safe_resolve_under, sanitize_token)
+                           google_signed_out, validate_https_url, safe_filename, safe_resolve_under,
+                           sanitize_token, format_bar, status_line, clear_status_line, spinner_char)
+from engine.network import is_network_error
 
 CATEGORIES = ("Process", "Part", "Repair")
 
@@ -196,11 +198,12 @@ class LocalDrive:
 
 # ====================================================================== BROWSER
 class BrowserDrive:
-    def __init__(self, cfg, page, interactive=True, err_dir=None):
+    def __init__(self, cfg, page, interactive=True, err_dir=None, net=None):
         self.c = cfg
         self.sess = page   # BrowserSession (atau Page biasa)
         self.interactive = interactive
         self.err_dir = Path(err_dir) if err_dir else Path(".")
+        self.net = net
         self.cat_ids = dict(cfg.DRIVE_CATEGORY_FOLDER_IDS)
 
     @property
@@ -231,13 +234,22 @@ class BrowserDrive:
                                "login, lalu ulangi.")
 
     def open_folder(self, fid):
-        page = self.page
-        page.goto(self.folder_url(fid), wait_until="domcontentloaded")
-        time.sleep(1)
-        if fid not in page.url and "accounts.google.com" not in page.url:
-            page.goto(self.folder_url(fid), wait_until="domcontentloaded")
-        self._wait_list()
-        self.ensure_google_login(fid)
+        url = self.folder_url(fid)
+        for attempt in range(2):
+            page = self.page
+            try:
+                page.goto(url, wait_until="domcontentloaded")
+                time.sleep(1)
+                if fid not in page.url and "accounts.google.com" not in page.url:
+                    page.goto(url, wait_until="domcontentloaded")
+                self._wait_list()
+                self.ensure_google_login(fid)
+                return
+            except Exception as e:
+                if attempt == 0 and self.net is not None and is_network_error(e):
+                    self.net.recover_if_needed("Drive open_folder")
+                    continue
+                raise
 
     def _main(self):
         main = self.page.locator('[role="main"]')
@@ -556,7 +568,7 @@ class BrowserDrive:
         n = len(chunk)
         timeout = self.c.DRIVE_UPLOAD_BASE_TIMEOUT + self.c.DRIVE_UPLOAD_PER_FILE_SEC * n
         t0 = time.time()
-        started, quiet, last_note = False, 0, 0
+        started, quiet, last_note, tick = False, 0, 0, 0
         while time.time() - t0 < timeout:
             self._handle_duplicate_dialog()
             try:
@@ -564,24 +576,30 @@ class BrowserDrive:
             except Exception:
                 body = ""
             done = max([int(m.group(1)) for m in self._RE_DONE.finditer(body)] or [0])
+            el = time.time() - t0
+            status_line(f"Upload Drive {format_bar(min(done, n), n)} | {el:.0f}/{timeout:.0f} dtk {spinner_char(tick)}")
+            tick += 1
             if done >= n or (n == 1 and self._RE_DONE1.search(body)):
+                clear_status_line()
                 time.sleep(3)
                 return "done"
             if self._RE_PROG.search(body):
                 started, quiet = True, 0
             else:
                 quiet += 1
-            el = time.time() - t0
             if not started and el > 25:
+                clear_status_line()
                 return "nostart"
             # cadangan bila teks "selesai" berbeda: sudah mulai lalu tidak ada tanda proses selama ~10 dtk
             if started and quiet >= 5:
+                clear_status_line()
                 time.sleep(2)
                 return "quiet"
             if el - last_note >= 30:
                 log(f"   ... menunggu upload {n} file selesai ({el:.0f} dtk)")
                 last_note = el
             time.sleep(2)
+        clear_status_line()
         safe_screenshot(page, self.err_dir / "drive_upload_timeout.png")
         log(f"   ! Batas waktu tunggu upload ({timeout:.0f} dtk) habis, lanjut verifikasi")
         return "timeout"
@@ -594,7 +612,7 @@ class BrowserDrive:
         return _resolve_drive_vin_range(self.list_periods, read_names, wk_start, wk_end, self.c, local_hint=local_hint)
 
 
-def make_drive(cfg, page, interactive, err_dir):
+def make_drive(cfg, page, interactive, err_dir, net=None):
     if cfg.DRIVE_MODE == "local":
         return LocalDrive(cfg, interactive=interactive)
-    return BrowserDrive(cfg, page, interactive=interactive, err_dir=err_dir)
+    return BrowserDrive(cfg, page, interactive=interactive, err_dir=err_dir, net=net)

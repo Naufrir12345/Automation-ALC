@@ -10,6 +10,8 @@ from playwright.sync_api import TimeoutError as PWTimeout  # noqa: F401
 
 MS = 1000
 _LOG_FILE = None
+_STATUS_LEN = 0
+_SPINNER = "|/-\\"
 _RE_TOKEN = re.compile(r"^[A-Za-z0-9_-]+$")
 _RE_INVALID_WIN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -94,7 +96,45 @@ def get_log_file():
     return _LOG_FILE
 
 
+def format_bar(done, total, width=20):
+    """Render progress bar ASCII: [##########----------]  50% (10/20)."""
+    if total <= 0:
+        return f"[{'-' * width}]   0% (0/0)"
+    done_clamped = max(0, min(done, total))
+    filled = int(round((done_clamped / total) * width))
+    pct = int((done_clamped / total) * 100)
+    return f"[{'#' * filled}{'-' * (width - filled)}] {pct:3d}% ({done_clamped}/{total})"
+
+
+def spinner_char(step):
+    return _SPINNER[int(step) % len(_SPINNER)]
+
+
+def clear_status_line():
+    """Bersihkan status baris tunggal (\r) sebelum mencetak log permanen."""
+    global _STATUS_LEN
+    if _STATUS_LEN > 0 and sys.stdout.isatty():
+        sys.stdout.write("\r" + (" " * _STATUS_LEN) + "\r")
+        sys.stdout.flush()
+    _STATUS_LEN = 0
+
+
+def status_line(msg):
+    """Tampilkan status bergerak di tempat (console TTY saja, tidak mengotori log file)."""
+    global _STATUS_LEN
+    if not sys.stdout.isatty():
+        return
+    txt = f"[{datetime.now():%H:%M:%S}] {msg}"
+    if len(txt) > 96:
+        txt = txt[:93] + "..."
+    pad = max(0, _STATUS_LEN - len(txt))
+    sys.stdout.write("\r" + txt + (" " * pad))
+    sys.stdout.flush()
+    _STATUS_LEN = len(txt)
+
+
 def log(msg, level=""):
+    clear_status_line()
     line = f"[{datetime.now():%H:%M:%S}] {level}{msg}"
     print(line, flush=True)
     if _LOG_FILE:

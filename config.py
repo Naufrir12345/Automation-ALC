@@ -127,3 +127,18 @@ SCHEDULE_DAYS = [0, 1, 2, 3, 4]
 SCHEDULE_TIMES = ["07:30", "16:30"]   # format HH:MM (24 jam)
 SCHEDULE_TIMEZONE = "Asia/Jakarta"    # WIB
 SCHEDULE_GRACE_MINUTES = 15           # toleransi keterlambatan jika NUC sempat lag/sleep sebentar
+# Jika satu sesi jadwal gagal karena putus jaringan/server, coba ulang otomatis di slot yang sama:
+DAEMON_RETRY_ON_FAIL_COUNT = 2
+DAEMON_RETRY_DELAY_SEC = 120
+
+# ------------------------------------------------------------------ Jaringan & Failover Wi-Fi (Windows NUC)
+# Kredensial Wi-Fi disimpan di file .env lokal (bukan di repo).
+# Failover HANYA aktif jika koneksi bermasalah; jika jaringan aktif normal, tidak akan berpindah SSID.
+WIFI_FAILOVER_ENABLED = _env_bool("WIFI_FAILOVER_ENABLED", False)
+WIFI_PRIMARY_SSID = os.environ.get("WIFI_PRIMARY_SSID", "")
+WIFI_PRIMARY_PASSWORD = os.environ.get("WIFI_PRIMARY_PASSWORD", "")
+WIFI_BACKUP_SSID = os.environ.get("WIFI_BACKUP_SSID", "")
+WIFI_BACKUP_PASSWORD = os.environ.get("WIFI_BACKUP_PASSWORD", "")
+WIFI_INTERFACE = ""                   # kosong = deteksi otomatis adapter Wi-Fi Windows
+WIFI_CONNECT_TIMEOUT = 20             # detik menunggu koneksi Wi-Fi tersambung
+NETWORK_CHECK_TIMEOUT = 6             # detik cek koneksi TCP/HTTPS ke server ALC & Google

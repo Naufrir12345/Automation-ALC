@@ -13,7 +13,9 @@ from playwright.sync_api import TimeoutError as PWTimeout
 
 from engine.common import (MS, log, first_present, visible, safe_screenshot, is_closed_error,
                            validate_https_url, same_origin, sanitize_token, safe_filename,
-                           safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell)
+                           safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell,
+                           format_bar, status_line, clear_status_line, spinner_char)
+from engine.network import is_network_error
 
 RE_DOWNLOAD = re.compile(r"^\s*Download\s*$", re.I)
 RE_EXPORT = re.compile(r"^\s*Export\s*$", re.I)
@@ -31,11 +33,12 @@ class VinNotFound(LookupError):
 
 
 class AlcDownloader:
-    def __init__(self, cfg, page, password, out_dir):
+    def __init__(self, cfg, page, password, out_dir, net=None):
         self.c = cfg
         self.sess = page   # BrowserSession (atau Page biasa)
         self.password = password
         self.out = out_dir
+        self.net = net
         self.err_dir = out_dir / "_errors"
         self.err_dir.mkdir(parents=True, exist_ok=True)
         base = validate_https_url(cfg.ALC_BASE_URL, "ALC_BASE_URL").rstrip("/")
@@ -381,6 +384,8 @@ class AlcDownloader:
                 if isinstance(e, VinNotFound):
                     not_found = True
                     break  # semua prefix sudah dicoba, tidak perlu retry
+                if self.net is not None and is_network_error(e):
+                    self.net.recover_if_needed(f"serial {s}")
                 if attempt <= self.c.MAX_RETRY:
                     log(f"   ! {s} gagal (percobaan {attempt}): {note} -> ulangi")
                     time.sleep(2)
@@ -403,12 +408,15 @@ class AlcDownloader:
             w = csv.writer(fh)
             if new:
                 w.writerow(["waktu", "serial", "status", "keterangan"])
+            total = len(serials)
             for i, s in enumerate(serials, 1):
+                status_line(f"{format_bar(i - 1, total)} Mengunduh serial {s}...")
                 status, note, _ = self._attempt_serial(s, replace=replace)
                 results[s] = (status, note)
                 self._write_csv_row(w, fh, s, status, note)
-                eta = (time.time() - t0) / i * (len(serials) - i) / 60
-                log(f"[{i}/{len(serials)}] {s} {status} - {note} | ETA ~{eta:.0f} mnt")
+                eta = (time.time() - t0) / i * (total - i) / 60
+                log(f"{format_bar(i, total)} {s} {status} - {note} | ETA ~{eta:.0f} mnt")
+        clear_status_line()
         return results
 
     def run_auto(self, start_serial, known_max, stop_after_misses=3, max_probe=200, replace=True):
@@ -429,13 +437,15 @@ class AlcDownloader:
 
             # Fase 1: range yang sudah diketahui ada di Drive (start_serial .. known_max)
             known_list = [f"{n:0{width}d}" for n in range(start_serial, known_max + 1)] if start_serial <= known_max else []
+            known_total = len(known_list)
             for i, s in enumerate(known_list, 1):
+                status_line(f"{format_bar(i - 1, known_total)} Mengunduh serial {s}...")
                 status, note, _ = self._attempt_serial(s, replace=replace)
                 results[s] = (status, note)
                 discovered.append(s)
                 self._write_csv_row(w, fh, s, status, note)
-                eta = (time.time() - t0) / i * (len(known_list) - i) / 60
-                log(f"[{i}/{len(known_list)}] {s} {status} - {note} | ETA ~{eta:.0f} mnt")
+                eta = (time.time() - t0) / i * (known_total - i) / 60
+                log(f"{format_bar(i, known_total)} {s} {status} - {note} | ETA ~{eta:.0f} mnt")
 
             # Fase 2: probe maju mencari VIN baru setelah known_max
             probe_start = max(start_serial, known_max + 1)
@@ -446,7 +456,7 @@ class AlcDownloader:
                 f"(berhenti setelah {stop_after_misses}x berturut-turut tidak ditemukan)...")
             for offset in range(max_probe):
                 s = f"{probe_start + offset:0{width}d}"
-                log(f"[probe +{offset + 1}] Memeriksa serial {s}...")
+                status_line(f"[probe +{offset + 1}] {spinner_char(offset)} Memeriksa serial {s}...")
                 status, note, not_found = self._attempt_serial(s, replace=replace)
                 if not_found:
                     misses += 1
@@ -477,4 +487,5 @@ class AlcDownloader:
                     self._write_csv_row(w, fh, ms, "END", mnote)
                 log(f"Auto-scan mencapai batas AUTO_MAX_PROBE_VINS={max_probe}")
 
+        clear_status_line()
         return results, discovered

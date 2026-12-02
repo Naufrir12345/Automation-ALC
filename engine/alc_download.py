@@ -150,22 +150,28 @@ class AlcDownloader:
         page = self.page
         url = f"{self.vin_page}?vin={vin}"
         info = page.get_by_text("Vehicle Information", exact=True)
+        not_found = page.get_by_text(re.compile(r"^\s*VIN\s+not\s+found\s*$", re.I)).first
+        ready_target = info.or_(not_found)
         for _ in range(3):
             page.goto(url, wait_until="domcontentloaded")
-            self.wait_page_ready(info, 10 * MS)
+            self.wait_page_ready(ready_target, 10 * MS)
             if self.is_login_page():
                 self.login()
                 continue
+            if not info.is_visible() and not_found.is_visible():
+                raise VinNotFound(f"VIN {vin} tidak ditemukan (VIN not found)")
             if not info.is_visible():
                 box = page.get_by_placeholder("Input VIN")
                 if box.count() == 0:
                     raise RuntimeError("Kolom pencarian VIN tidak ditemukan")
                 box.first.fill(vin)
                 page.get_by_role("button", name="Search", exact=True).first.click()
-                self.wait_page_ready(info, self.c.TIMEOUT_SEARCH * MS)
+                self.wait_page_ready(ready_target, self.c.TIMEOUT_SEARCH * MS)
                 if self.is_login_page():
                     self.login()
                     continue
+                if not info.is_visible() and not_found.is_visible():
+                    raise VinNotFound(f"VIN {vin} tidak ditemukan (VIN not found)")
                 if not info.is_visible():
                     raise VinNotFound(f"VIN {vin} tidak ditemukan / data tidak muncul")
             self.settle()
@@ -440,6 +446,7 @@ class AlcDownloader:
                 f"(berhenti setelah {stop_after_misses}x berturut-turut tidak ditemukan)...")
             for offset in range(max_probe):
                 s = f"{probe_start + offset:0{width}d}"
+                log(f"[probe +{offset + 1}] Memeriksa serial {s}...")
                 status, note, not_found = self._attempt_serial(s, replace=replace)
                 if not_found:
                     misses += 1

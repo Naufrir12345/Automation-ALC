@@ -204,12 +204,16 @@ def open_vin(page, vin, password):
     vin = sanitize_token(vin, "VIN")
     url = f"{VIN_PAGE}?vin={vin}"
     info = page.get_by_text("Vehicle Information", exact=True)
+    not_found = page.get_by_text(re.compile(r"^\s*VIN\s+not\s+found\s*$", re.I)).first
+    ready_target = info.or_(not_found)
     for _ in range(3):
         page.goto(url, wait_until="domcontentloaded")
-        wait_page_ready(page, info, 10 * MS)
+        wait_page_ready(page, ready_target, 10 * MS)
         if is_login_page(page):
             login(page, password)
             continue
+        if not info.is_visible() and not_found.is_visible():
+            raise LookupError("VIN tidak ditemukan (VIN not found)")
         if not info.is_visible():
             # Fallback: isi kolom pencarian VIN lalu klik Search (seperti manual).
             # Hanya kolom berplaceholder "Input VIN" - tidak pernah kolom lain.
@@ -218,7 +222,7 @@ def open_vin(page, vin, password):
                 raise RuntimeError("Kolom pencarian VIN tidak ditemukan")
             box.first.fill(vin)
             page.get_by_role("button", name="Search", exact=True).first.click()
-            wait_page_ready(page, info, C.TIMEOUT_SEARCH * MS)
+            wait_page_ready(page, ready_target, C.TIMEOUT_SEARCH * MS)
             if is_login_page(page):
                 login(page, password)
                 continue

@@ -184,10 +184,15 @@ class NetworkManager:
         """Return (all_ok, failed_labels)."""
         failed = []
         for host, port, label in self._targets():
-            try:
-                with socket.create_connection((host, port), timeout=self.check_timeout):
-                    pass
-            except OSError:
+            reachable = False
+            for _ in range(2):
+                try:
+                    with socket.create_connection((host, port), timeout=self.check_timeout):
+                        reachable = True
+                        break
+                except OSError:
+                    time.sleep(0.5)
+            if not reachable:
                 failed.append(label)
         return (len(failed) == 0), failed
 

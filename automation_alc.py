@@ -568,6 +568,11 @@ def run_once(args, c, *, interactive, daemon_mode=False, slot_tag=None, cached_p
         (summary["sheet"] and summary["sheet"]["status"] not in ("OK", "NOFILE", "DRY_RUN", "SKIP"))
     if bad:
         log("Ada langkah yang belum beres. Lihat folder _errors dan log_proses.txt.")
+    critical_bad = any(u["fail"] for u in summary["upload"].values()) or \
+        (steps["sheet"] and summary["sheet"] and summary["sheet"]["status"] not in ("OK", "NOFILE", "DRY_RUN", "SKIP"))
+    if daemon_mode and not critical_bad:
+        # Upload & Sheet selesai; jika hanya sebagian VIN gagal (mis. VinNotFound), jangan ulang seluruh sesi
+        return 0
     return 1 if bad else 0
 
 

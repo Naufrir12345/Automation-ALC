@@ -147,6 +147,25 @@ class AlcDownloader:
                 return
         raise RuntimeError("Tidak bisa masuk ke halaman VIN Traceability ALC setelah login.")
 
+    def _confirm_not_found(self, info, not_found):
+        """Tunggu sebentar hingga request API SPA selesai sebelum memastikan VIN benar-benar tidak ada."""
+        if info.is_visible():
+            return False
+        if not not_found.is_visible():
+            return False
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=4 * MS)
+        except PWTimeout:
+            pass
+        if info.is_visible():
+            return False
+        try:
+            info.wait_for(timeout=2500)
+            return False
+        except PWTimeout:
+            pass
+        return not info.is_visible() and not_found.is_visible()
+
     # ------------------------------------------------------------ buka VIN
     def _open_exact(self, vin):
         vin = sanitize_token(vin, "VIN")
@@ -161,7 +180,7 @@ class AlcDownloader:
             if self.is_login_page():
                 self.login()
                 continue
-            if not info.is_visible() and not_found.is_visible():
+            if self._confirm_not_found(info, not_found):
                 raise VinNotFound(f"VIN {vin} tidak ditemukan (VIN not found)")
             if not info.is_visible():
                 box = page.get_by_placeholder("Input VIN")
@@ -173,7 +192,7 @@ class AlcDownloader:
                 if self.is_login_page():
                     self.login()
                     continue
-                if not info.is_visible() and not_found.is_visible():
+                if self._confirm_not_found(info, not_found):
                     raise VinNotFound(f"VIN {vin} tidak ditemukan (VIN not found)")
                 if not info.is_visible():
                     raise VinNotFound(f"VIN {vin} tidak ditemukan / data tidak muncul")

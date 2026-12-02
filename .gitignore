@@ -1,0 +1,32 @@
+# Browser session, cookies & credentials (CRITICAL: prevents session hijacking)
+browser_profile/
+.env
+.env.*
+!.env.example
+config.local.py
+
+# Downloaded data, logs, state & error screenshots
+hasil_download/
+failed_vins.txt
+vin_list.txt
+*.xlsx
+*.xls
+*.csv
+*.log
+*.tmp
+*.partial
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# IDE & OS artifacts
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

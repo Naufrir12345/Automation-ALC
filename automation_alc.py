@@ -1,19 +1,21 @@
 """
-Automation ALC System v1.0.2
+Automation ALC System v1.1.0
 ============================
 Satu proses:  ALC (download 3 file/VIN)  ->  Google Drive (upload ke folder periode)
               ->  Spreadsheet ALC_Recap_VIN (ALC Recap > Update Sheet Aktif dari Drive)
 
 Contoh:
-  python automation_alc.py                         # alur lengkap, range ditanya
-  python automation_alc.py --start 317 --end 335
+  python automation_alc.py --daemon                # mode NUC 24/7 (Senin-Jumat 07:30 & 16:30 WIB)
+  python automation_alc.py --daemon --run-now      # langsung jalan 1x lalu lanjut jadwal 24/7
+  python automation_alc.py --once                  # jalankan 1x (range otomatis dari Drive + replace)
+  python automation_alc.py --start 317 --end 335   # jalankan 1x untuk range tertentu
   python automation_alc.py --dry-run               # cek periode/folder/sheet tanpa upload & tanpa klik Ya
-  python automation_alc.py --only upload           # hanya upload hasil download hari ini
+  python automation_alc.py --only upload           # hanya upload hasil download terbaru hari ini
   python automation_alc.py --only sheet            # hanya update spreadsheet
-  python automation_alc.py --skip-download --run-dir hasil_download/2026-12-02
-  python automation_alc.py --date 2026-12-07       # paksa periode minggu tanggal tsb
+  python automation_alc.py --resume --run-dir hasil_download/2026-12-02/0730
 """
 import argparse
+import csv
 import getpass
 import importlib.util
 import json
@@ -21,8 +23,9 @@ import os
 import sys
 import time
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -42,7 +45,8 @@ from engine.drive_upload import make_drive, category_of, CATEGORIES  # noqa: E40
 from engine.sheet_update import SheetUpdater  # noqa: E402
 
 APP = "Automation ALC System"
-VERSION = "1.0.6"
+VERSION = "1.1.0"
+DAY_NAMES_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 
 
 # ---------------------------------------------------------------- config & state
@@ -109,25 +113,114 @@ class State:
                 u["loaded"] = True
 
 
-# ---------------------------------------------------------------- input
+# ---------------------------------------------------------------- input & jadwal
 def parse_args():
     ap = argparse.ArgumentParser(description=f"{APP} v{VERSION}")
     ap.add_argument("--config", default=str(HERE / "config.py"))
+    ap.add_argument("--daemon", action="store_true",
+                    help="mode NUC 24/7: jalan otomatis sesuai jadwal Senin-Jumat (07:30 & 16:30 WIB)")
+    ap.add_argument("--run-now", action="store_true",
+                    help="bersama --daemon: jalankan 1 sesi sekarang sebelum menunggu jadwal berikutnya")
+    ap.add_argument("--once", action="store_true", help="jalankan 1 sesi lalu selesai")
     ap.add_argument("--start", type=int, help="serial VIN awal, mis. 317")
     ap.add_argument("--end", type=int, help="serial VIN akhir, mis. 335")
     ap.add_argument("--vin-file", help="file daftar VIN/serial, 1 per baris")
     ap.add_argument("--date", help="tanggal acuan periode (YYYY-MM-DD), default hari ini")
-    ap.add_argument("--run-dir", help="folder hasil download yang dipakai (default hasil_download/<hari ini>)")
+    ap.add_argument("--run-dir", help="folder hasil download yang dipakai")
     ap.add_argument("--only", choices=["download", "upload", "sheet"], help="jalankan satu tahap saja")
     ap.add_argument("--skip-download", action="store_true")
     ap.add_argument("--skip-upload", action="store_true")
     ap.add_argument("--skip-sheet", action="store_true")
+    ap.add_argument("--replace", dest="replace", action="store_true", default=None,
+                    help="selalu download ulang & timpa file lama (default sesuai config.FORCE_REPLACE)")
+    ap.add_argument("--resume", dest="replace", action="store_false",
+                    help="lewati file/upload yang sudah ada di folder run saat ini")
     ap.add_argument("--dry-run", action="store_true", help="cek tanpa upload & tanpa klik 'Ya'")
     ap.add_argument("--yes", action="store_true", help="tanpa konfirmasi (tetap minta password kalau kosong)")
     ap.add_argument("--slowmo", type=int, default=0)
     ap.add_argument("--login", action="store_true",
                     help="mode setup: buka Drive, Spreadsheet & ALC di browser program untuk login sekali")
     return ap.parse_args()
+
+
+def get_schedule_tz(tz_name):
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=7), "WIB")
+
+
+def parse_schedule_times(times):
+    slots = []
+    for raw in times:
+        parts = str(raw).strip().split(":")
+        if len(parts) != 2:
+            raise ValueError(f"Format jam jadwal harus HH:MM, ditemukan: {raw!r}")
+        hh, mm = int(parts[0]), int(parts[1])
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            raise ValueError(f"Jam jadwal di luar rentang 00:00-23:59: {raw!r}")
+        slots.append((hh, mm, f"{hh:02d}:{mm:02d}"))
+    slots.sort()
+    return slots
+
+
+def next_schedule_slot(now_dt, allowed_days, slots, grace_minutes=15, executed_keys=()):
+    """Cari jadwal (slot_dt, (date_iso, label), is_due_now) terdekat dari now_dt."""
+    allowed = set(int(d) for d in allowed_days)
+    grace = timedelta(minutes=max(0, int(grace_minutes)))
+    done = set(executed_keys)
+    base_day = now_dt.date()
+    for offset in range(15):
+        day = base_day + timedelta(days=offset)
+        if day.weekday() not in allowed:
+            continue
+        for hh, mm, label in slots:
+            slot_dt = datetime(day.year, day.month, day.day, hh, mm, tzinfo=now_dt.tzinfo)
+            key = (day.isoformat(), label)
+            if key in done:
+                continue
+            if slot_dt <= now_dt <= slot_dt + grace:
+                return slot_dt, key, True
+            if slot_dt > now_dt:
+                return slot_dt, key, False
+    raise RuntimeError("Tidak ada jadwal valid dalam 14 hari ke depan (periksa SCHEDULE_DAYS/SCHEDULE_TIMES).")
+
+
+def local_high_serial(output_root):
+    """Baca serial sukses tertinggi dari log_download.csv lokal sebagai petunjuk ribuan (000xxx/001xxx)."""
+    high = 0
+    if not output_root.is_dir():
+        return 0
+    for csv_path in output_root.rglob("log_download.csv"):
+        try:
+            with open(csv_path, "r", encoding="utf-8", newline="") as fh:
+                reader = csv.reader(fh)
+                next(reader, None)
+                for row in reader:
+                    if len(row) >= 3 and row[2] in ("OK", "SKIP") and row[1].isdigit():
+                        high = max(high, int(row[1]))
+        except Exception:
+            pass
+    return high
+
+
+def resolve_run_dir(args, c, ref_day, slot_tag=None, replace_mode=True, now_dt=None):
+    """Tentukan folder hasil per sesi agar run pagi/sore terpisah rapi dan tidak saling menimpa log."""
+    if args.run_dir:
+        return safe_resolve_under(c.BASE_DIR, args.run_dir, "--run-dir")
+    day_dir = safe_resolve_under(c.BASE_DIR, Path(c.OUTPUT_DIR) / ref_day.isoformat(), "OUTPUT_DIR")
+    if slot_tag:
+        return day_dir / slot_tag
+    if not replace_mode or args.only in ("upload", "sheet") or args.skip_download:
+        if day_dir.is_dir():
+            subs = sorted((p for p in day_dir.iterdir() if p.is_dir() and p.name != "_errors"),
+                          key=lambda p: p.stat().st_mtime, reverse=True)
+            for sub in subs:
+                if any(sub.glob("*.xlsx")) or (sub / "state.json").exists():
+                    return sub
+        return day_dir
+    stamp = (now_dt or datetime.now()).strftime("run_%H%M%S")
+    return day_dir / stamp
 
 
 def to_serial(token, width):
@@ -228,13 +321,18 @@ def login_mode(c):
     return 0 if ok else 1
 
 
-def main():
-    args = parse_args()
-    c = load_config(args.config)
-    if args.login:
-        return login_mode(c)
-    interactive = sys.stdin.isatty() or os.environ.get("AAS_FORCE_INTERACTIVE") == "1"
+def resolve_password(c, required, cached_password=None):
+    if not required:
+        return None
+    if cached_password:
+        return cached_password
+    pwd = c.ALC_PASSWORD or os.environ.get("ALC_PASSWORD", "")
+    if not pwd:
+        pwd = getpass.getpass(f"Password ALC untuk {c.ALC_EMAIL}: ")
+    return pwd
 
+
+def run_once(args, c, *, interactive, daemon_mode=False, slot_tag=None, cached_password=None, now_dt=None):
     steps = {"download": True, "upload": True, "sheet": True}
     if args.only:
         steps = {k: (k == args.only) for k in steps}
@@ -247,77 +345,113 @@ def main():
 
     validate_config(c, steps)
 
-    ref_day = date.fromisoformat(args.date) if args.date else date.today()
+    tz = get_schedule_tz(getattr(c, "SCHEDULE_TIMEZONE", "Asia/Jakarta"))
+    cur_now = now_dt or datetime.now(tz)
+    ref_day = date.fromisoformat(args.date) if args.date else cur_now.date()
     wk_start, wk_end = P.week_of(ref_day, c.WEEKEND_RULE)
     default_label = P.format_period(wk_start, wk_end, c.PERIOD_NAME_PAD)
 
-    raw_run_dir = args.run_dir if args.run_dir else Path(c.OUTPUT_DIR) / ref_day.isoformat()
-    run_dir = safe_resolve_under(c.BASE_DIR, raw_run_dir, "--run-dir")
+    replace_mode = bool(getattr(c, "FORCE_REPLACE", True)) if args.replace is None else bool(args.replace)
+    explicit_range = bool(args.vin_file or args.start is not None or args.end is not None)
+    auto_mode = (not explicit_range) and bool(getattr(c, "AUTO_VIN_RANGE", True)) and steps["download"]
+
+    run_dir = resolve_run_dir(args, c, ref_day, slot_tag=slot_tag, replace_mode=replace_mode, now_dt=cur_now)
     run_dir.mkdir(parents=True, exist_ok=True)
     err_dir = run_dir / "_errors"
     err_dir.mkdir(exist_ok=True)
     set_log_file(run_dir / "log_proses.txt")
     state = State(run_dir / "state.json")
 
-    header(f"{APP} v{VERSION}")
-    serials = build_serials(args, c, interactive) if (steps["download"] or args.start or args.vin_file) else []
+    header(f"{APP} v{VERSION}{' [DAEMON ' + slot_tag + ']' if daemon_mode and slot_tag else ''}")
+    if explicit_range or (steps["download"] and not auto_mode):
+        serials = build_serials(args, c, interactive and not daemon_mode)
+    else:
+        serials = []
+
     log(f"Tanggal acuan   : {ref_day:%A %d %b %Y}")
     log(f"Periode minggu  : {wk_start:%d %b} - {wk_end:%d %b %Y}  (nama default: {default_label})")
-    if serials:
+    if auto_mode:
+        log(f"VIN             : AUTO (cek Drive minggu ini / terakhir + scan maju), prefix {', '.join(c.VIN_PREFIXES)}")
+    elif serials:
         log(f"VIN             : serial {serials[0]} s/d {serials[-1]} ({len(serials)} VIN), prefix {', '.join(c.VIN_PREFIXES)}")
+    log(f"Mode file       : {'REPLACE (selalu unduh & timpa, tidak skip)' if replace_mode else 'RESUME (lewati yang sudah ada)'}")
     log(f"Folder hasil    : {run_dir}")
     log(f"Tahap           : " + " -> ".join(k.upper() if v else f"({k} dilewati)" for k, v in steps.items()))
     log(f"Mode Drive      : {c.DRIVE_MODE}{'   [DRY RUN: tanpa upload & tanpa klik Ya]' if args.dry_run else ''}")
-    if not args.yes and not ask_yes("Lanjutkan?", True, interactive):
+    if not daemon_mode and not args.yes and not ask_yes("Lanjutkan?", True, interactive):
         log("Dibatalkan.")
         return 1
 
-    password = None
-    if steps["download"]:
-        password = c.ALC_PASSWORD or os.environ.get("ALC_PASSWORD", "")
-        if not password:
-            password = getpass.getpass(f"Password ALC untuk {c.ALC_EMAIL}: ")
+    password = resolve_password(c, steps["download"], cached_password=cached_password)
 
     summary = {"download": None, "upload": {}, "sheet": None, "period": None, "warnings": []}
     uploaded_now = Counter()   # file yang di-upload di run INI (dasar validasi pratinjau)
     t0 = time.time()
+    drive_info = None
 
     with sync_playwright() as p:
         sess = BrowserSession(p, c, headless=getattr(c, "BROWSER_HEADLESS", False), slowmo=args.slowmo)
         page = sess  # semua modul memakai sesi yang bisa pulih otomatis
         try:
-            sheet = SheetUpdater(c, page, interactive, err_dir)
-            drive = make_drive(c, page, interactive, err_dir) if (steps["upload"] or steps["sheet"]) else None
+            sheet = SheetUpdater(c, page, interactive and not daemon_mode, err_dir)
+            drive = make_drive(c, page, interactive and not daemon_mode, err_dir) \
+                if (steps["upload"] or steps["sheet"] or auto_mode) else None
             target_tab, label = None, default_label
 
-            # ---------- PRA-CEK: login Google, sheet & folder periode (sebelum download panjang)
-            if steps["upload"] or steps["sheet"]:
+            # ---------- PRA-CEK: login Google, range VIN di Drive, sheet & folder periode
+            if steps["upload"] or steps["sheet"] or auto_mode:
                 header("PRA-CEK  Google Drive & Spreadsheet")
-                if drive is not None and c.DRIVE_MODE == "browser":
+                if drive is not None and auto_mode:
+                    local_hint = local_high_serial(safe_resolve_under(c.BASE_DIR, c.OUTPUT_DIR, "OUTPUT_DIR"))
+                    drive_info = drive.inspect_vin_range(wk_start, wk_end, local_hint=local_hint)
+                    src = drive_info["source"]
+                    if src == "current_week":
+                        log(f"Auto-VIN (Drive minggu ini '{drive_info['folder']}'): {drive_info['count']} VIN "
+                            f"({drive_info['drive_min']:0{c.SERIAL_WIDTH}d}..{drive_info['drive_max']:0{c.SERIAL_WIDTH}d}) "
+                            f"-> mulai {drive_info['start']:0{c.SERIAL_WIDTH}d}, scan maju setelah "
+                            f"{drive_info['known_max']:0{c.SERIAL_WIDTH}d}")
+                    elif src == "previous_week":
+                        log(f"Auto-VIN (minggu baru, acuan '{drive_info['folder']}'): terakhir "
+                            f"{drive_info['drive_max']:0{c.SERIAL_WIDTH}d} -> mulai {drive_info['start']:0{c.SERIAL_WIDTH}d}")
+                    else:
+                        log(f"Auto-VIN (Drive kosong -> fallback config): "
+                            f"{drive_info['start']:0{c.SERIAL_WIDTH}d}..{drive_info['known_max']:0{c.SERIAL_WIDTH}d}")
+                elif drive is not None and c.DRIVE_MODE == "browser":
                     procs = drive.list_periods("Process")
                     log(f"Drive OK. Periode di Process: {len(procs)} folder")
-                sheet.open()
-                target_tab = sheet.resolve_tab(wk_start, wk_end)
-                if not target_tab:
-                    log(f"Sheet '{c.SHEET_PREFIX}{default_label}' (atau nama setara) belum ada di spreadsheet.")
-                    if steps["sheet"] and interactive and not args.yes:
-                        pause_for_user("Buat sheet minggu ini lewat menu ALC Recap > 'Siapkan Sheet Minggu Berikutnya' "
-                                       "(atau buat manual), di jendela browser program.", interactive)
-                        target_tab = sheet.resolve_tab(wk_start, wk_end)
-                if target_tab:
-                    label = target_tab[len(c.SHEET_PREFIX):].strip() if target_tab.startswith(c.SHEET_PREFIX) else target_tab
-                    log(f"Sheet periode   : '{target_tab}'  -> nama folder periode: '{label}'")
-                else:
-                    summary["warnings"].append(f"Sheet periode {default_label} tidak ada; tahap sheet dilewati")
-                    log(f"   ! Sheet periode tidak ditemukan -> folder baru (jika perlu) memakai nama '{label}', tahap sheet dilewati")
-                    steps["sheet"] = False
-                summary["period"] = label
+
+                if steps["upload"] or steps["sheet"]:
+                    sheet.open()
+                    target_tab = sheet.resolve_tab(wk_start, wk_end)
+                    if not target_tab:
+                        log(f"Sheet '{c.SHEET_PREFIX}{default_label}' (atau nama setara) belum ada di spreadsheet.")
+                        if steps["sheet"] and interactive and not daemon_mode and not args.yes:
+                            pause_for_user("Buat sheet minggu ini lewat menu ALC Recap > 'Siapkan Sheet Minggu Berikutnya' "
+                                           "(atau buat manual), di jendela browser program.", True)
+                            target_tab = sheet.resolve_tab(wk_start, wk_end)
+                    if target_tab:
+                        label = target_tab[len(c.SHEET_PREFIX):].strip() if target_tab.startswith(c.SHEET_PREFIX) else target_tab
+                        log(f"Sheet periode   : '{target_tab}'  -> nama folder periode: '{label}'")
+                    else:
+                        summary["warnings"].append(f"Sheet periode {default_label} tidak ada; tahap sheet dilewati")
+                        log(f"   ! Sheet periode tidak ditemukan -> folder baru (jika perlu) memakai nama '{label}', tahap sheet dilewati")
+                        steps["sheet"] = False
+                    summary["period"] = label
 
             # ---------- 1. DOWNLOAD
             if steps["download"]:
                 header("TAHAP 1  Download data VIN dari ALC")
                 dl = AlcDownloader(c, page, password, run_dir)
-                res = dl.run(serials)
+                if auto_mode and drive_info is not None:
+                    res, serials = dl.run_auto(
+                        drive_info["start"],
+                        drive_info["known_max"],
+                        stop_after_misses=int(getattr(c, "AUTO_STOP_AFTER_MISSES", 3)),
+                        max_probe=int(getattr(c, "AUTO_MAX_PROBE_VINS", 200)),
+                        replace=replace_mode,
+                    )
+                else:
+                    res = dl.run(serials, replace=replace_mode)
                 cnt = Counter(s for s, _ in res.values())
                 summary["download"] = {"ok": cnt.get("OK", 0), "skip": cnt.get("SKIP", 0), "fail": cnt.get("FAIL", 0),
                                        "failed": [k for k, (s, _) in res.items() if s == "FAIL"]}
@@ -344,7 +478,7 @@ def main():
                     if fname and target_tab and fname != label:
                         summary["warnings"].append(f"Nama folder {cat}/'{fname}' beda dengan sheet '{label}'")
                         log(f"   ! Nama folder {cat}/'{fname}' tidak sama persis dengan nama sheet '{label}'")
-                    todo = [f for f in files if not state.uploaded(f.name, f"{cat}/{fname}")]
+                    todo = list(files) if replace_mode else [f for f in files if not state.uploaded(f.name, f"{cat}/{fname}")]
                     already = len(files) - len(todo)
                     log(f"{cat:8}: folder '{fname}'{' (BARU)' if created else ''} | {len(todo)} file akan di-upload"
                         f"{f', {already} sudah di-upload sebelumnya' if already else ''}")
@@ -376,8 +510,6 @@ def main():
                     folders = {u["folder"] for u in state.data["uploads"].values() if not u.get("loaded")}
                     expected = None
                     if steps["upload"]:
-                        # Hanya upload run ini yang dijadikan batas minimal. File tertunda dari run lain
-                        # tetap ikut terbaca script (aturan >=), dan bisa saja sudah di-load manual.
                         expected = {k: uploaded_now.get(k, 0) for k in ("process", "part", "repair")}
                         log(f"File baru dari run ini yang harus terbaca: {expected}"
                             f"{f' (+ tertunda dari run sebelumnya di folder {sorted(folders)})' if folders and not sum(expected.values()) else ''}")
@@ -430,16 +562,104 @@ def main():
         any(u["fail"] for u in summary["upload"].values()) or \
         (summary["sheet"] and summary["sheet"]["status"] not in ("OK", "NOFILE", "DRY_RUN", "SKIP"))
     if bad:
-        log("Ada langkah yang belum beres. Lihat folder _errors dan log_proses.txt. Jalankan ulang perintah yang sama:"
-            " file/upload yang sudah berhasil otomatis dilewati.")
+        log("Ada langkah yang belum beres. Lihat folder _errors dan log_proses.txt.")
     return 1 if bad else 0
+
+
+def _daemon_log(daemon_log_path, msg):
+    line = f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}"
+    print(line, flush=True)
+    try:
+        daemon_log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(daemon_log_path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        pass
+
+
+def run_daemon(args, c):
+    validate_config(c, {"download": True, "upload": True, "sheet": True})
+    tz = get_schedule_tz(getattr(c, "SCHEDULE_TIMEZONE", "Asia/Jakarta"))
+    allowed_days = list(getattr(c, "SCHEDULE_DAYS", [0, 1, 2, 3, 4]))
+    slots = parse_schedule_times(getattr(c, "SCHEDULE_TIMES", ["07:30", "16:30"]))
+    grace = int(getattr(c, "SCHEDULE_GRACE_MINUTES", 15))
+    out_root = safe_resolve_under(c.BASE_DIR, c.OUTPUT_DIR, "OUTPUT_DIR")
+    daemon_log_path = out_root / "daemon.log"
+
+    header(f"{APP} v{VERSION} - MODE NUC 24/7 (DAEMON)")
+    days_txt = ", ".join(DAY_NAMES_ID[d] for d in sorted(allowed_days) if 0 <= d <= 6)
+    times_txt = ", ".join(label for _, _, label in slots)
+    _daemon_log(daemon_log_path, f"Jadwal aktif   : {days_txt} pukul {times_txt} ({getattr(c, 'SCHEDULE_TIMEZONE', 'Asia/Jakarta')})")
+    _daemon_log(daemon_log_path, f"Mode file      : {'REPLACE (selalu timpa)' if getattr(c, 'FORCE_REPLACE', True) else 'RESUME'}")
+    _daemon_log(daemon_log_path, "Tekan Ctrl+C kapan saja untuk menghentikan layanan.")
+
+    cached_pwd = resolve_password(c, not args.skip_download and args.only not in ("upload", "sheet"))
+    executed = set()
+
+    def execute_slot(slot_tag, now_dt):
+        try:
+            rc = run_once(args, c, interactive=False, daemon_mode=True,
+                          slot_tag=slot_tag, cached_password=cached_pwd, now_dt=now_dt)
+            _daemon_log(daemon_log_path, f"Sesi [{slot_tag}] selesai (exit code={rc}).")
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            _daemon_log(daemon_log_path, f"Sesi [{slot_tag}] GAGAL: {type(exc).__name__}: {str(exc).splitlines()[0]}")
+            try:
+                import traceback
+                log_file = get_log_file()
+                if log_file:
+                    with open(log_file, "a", encoding="utf-8") as fh:
+                        traceback.print_exc(file=fh)
+            except Exception:
+                pass
+        finally:
+            set_log_file(None)
+
+    if args.run_now:
+        now_dt = datetime.now(tz)
+        _daemon_log(daemon_log_path, "Menjalankan sesi awal (--run-now)...")
+        execute_slot(now_dt.strftime("now_%H%M"), now_dt)
+
+    while True:
+        now_dt = datetime.now(tz)
+        slot_dt, slot_key, is_due = next_schedule_slot(now_dt, allowed_days, slots, grace, executed)
+        if not is_due:
+            wait_sec = max(1, int((slot_dt - now_dt).total_seconds()))
+            hrs, rem = divmod(wait_sec, 3600)
+            mins = rem // 60
+            day_id = DAY_NAMES_ID[slot_dt.weekday()]
+            _daemon_log(daemon_log_path,
+                        f"Menunggu jadwal berikutnya: {day_id} {slot_dt:%d %b %Y %H:%M} "
+                        f"(~{hrs} jam {mins} menit lagi)...")
+            while True:
+                now_dt = datetime.now(tz)
+                remaining = (slot_dt - now_dt).total_seconds()
+                if remaining <= 0:
+                    break
+                time.sleep(min(30, remaining))
+        executed.add(slot_key)
+        slot_tag = slot_key[1].replace(":", "")
+        _daemon_log(daemon_log_path, f"Memulai jadwal {DAY_NAMES_ID[slot_dt.weekday()]} {slot_key[1]}...")
+        execute_slot(slot_tag, datetime.now(tz))
+
+
+def main():
+    args = parse_args()
+    c = load_config(args.config)
+    if args.login:
+        return login_mode(c)
+    if args.daemon:
+        return run_daemon(args, c)
+    interactive = sys.stdin.isatty() or os.environ.get("AAS_FORCE_INTERACTIVE") == "1"
+    return run_once(args, c, interactive=interactive)
 
 
 def run_safely():
     try:
         return main()
     except KeyboardInterrupt:
-        log("Dihentikan oleh pengguna (Ctrl+C). Jalankan ulang perintah yang sama untuk melanjutkan.")
+        log("Dihentikan oleh pengguna (Ctrl+C).")
         return 130
     except Exception as e:
         msg = str(e).splitlines()[0] if str(e) else type(e).__name__

@@ -42,9 +42,9 @@ IGNORE_HTTPS_ERRORS = _env_bool("IGNORE_HTTPS_ERRORS", False)  # False = verifik
 
 # Prefix VIN dicoba berurutan. Model year 2027 = AVJ, 2026 = ATJ.
 # Program otomatis mencoba prefix berikutnya kalau VIN tidak ditemukan.
-VIN_PREFIXES = ["MGYDM2H7AVJ", "MGYDM2H7AVJ"]
+VIN_PREFIXES = ["MGYDM2H7AVJ", "MGYDM2H7ATJ"]
 SERIAL_START = 317           # default range (bisa diganti saat program bertanya / via --start --end)
-SERIAL_END = 335
+SERIAL_END = 339
 SERIAL_WIDTH = 6
 VIN_LIST_FILE = "vin_list.txt"   # opsional: 1 VIN/serial per baris, dipakai dengan --vin-file
 
@@ -105,3 +105,25 @@ TIMEOUT_DOWNLOAD = 120
 TAB_SETTLE_SEC = 1.5
 TIMEOUT_PART_BUTTON = 20
 MAX_RETRY = 2
+
+# ------------------------------------------------------------------ Mode Replace & Auto-VIN (NUC)
+# True = selalu download ulang & timpa file lama (jangan skip, supaya data pagi/sore tetap segar)
+FORCE_REPLACE = True
+# True = jika --start/--end tidak diberikan, range VIN dicari otomatis dari Google Drive + scan maju
+AUTO_VIN_RANGE = True
+# 0 = ulang seluruh VIN di folder Drive minggu berjalan (disarankan agar 1 periode selalu sinkron).
+# > 0 (mis. 20) = hanya ambil ulang N VIN terakhir di minggu berjalan.
+AUTO_LOOKBACK_VINS = 0
+# Saat berganti minggu (folder minggu baru kosong), mundur berapa VIN dari akhir minggu lalu (0 = mulai +1)
+AUTO_NEW_WEEK_OVERLAP = 0
+# Berhenti scan VIN baru setelah N serial berturut-turut tidak ditemukan di ALC
+AUTO_STOP_AFTER_MISSES = 3
+# Batas aman maksimal serial baru yang diprobe dalam satu sesi
+AUTO_MAX_PROBE_VINS = 200
+
+# ------------------------------------------------------------------ Jadwal 24/7 (run.bat / --daemon)
+# 0=Senin, 1=Selasa, 2=Rabu, 3=Kamis, 4=Jumat, 5=Sabtu, 6=Minggu
+SCHEDULE_DAYS = [0, 1, 2, 3, 4]
+SCHEDULE_TIMES = ["07:30", "16:30"]   # format HH:MM (24 jam)
+SCHEDULE_TIMEZONE = "Asia/Jakarta"    # WIB
+SCHEDULE_GRACE_MINUTES = 15           # toleransi keterlambatan jika NUC sempat lag/sleep sebentar

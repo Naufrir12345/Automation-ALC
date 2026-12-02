@@ -24,19 +24,27 @@ PEMAKAIAN RUTIN
 UJI DULU (disarankan untuk pertama kali):  cek_dulu_dryrun.bat
    Menjalankan download, mengecek folder periode & sheet, TANPA upload dan TANPA klik "Ya".
 
-JALANKAN PENUH:  run.bat
-   1. Isi serial VIN awal & akhir (Enter = pakai default di config.py)
-   2. Konfirmasi periode yang ditampilkan (Y)
-   3. Ketik password ALC
-   4. Biarkan berjalan. Jangan menutup jendela browser program.
-      Saat "Update Sheet Aktif dari Drive" berjalan lama, program MENUNGGU sampai selesai.
+JALANKAN OTOMATIS 24/7 (NUC):  run.bat
+   Menjalankan mode penjadwalan otomatis setiap Senin-Jumat pukul 07:30 dan 16:30 WIB
+   (ubah SCHEDULE_DAYS / SCHEDULE_TIMES di config.py jika perlu).
+   1. Saat pertama kali dibuka, ketik password ALC sekali (disimpan di memori selama daemon berjalan,
+      atau isi ALC_PASSWORD di .env lokal bila NUC perlu restart otomatis tanpa mengetik).
+   2. Setiap sesi pagi/sore otomatis mengecek Google Drive (periode berjalan atau periode terakhir)
+      untuk menentukan range VIN, mengunduh ulang & menimpa data terbaru (FORCE_REPLACE=True),
+      upload ke Drive, lalu menjalankan Update Sheet Aktif dari Drive.
+   3. Hasil tiap sesi dipisah per folder tanggal & jam (mis. hasil_download\2026-12-03\0730 & 1630).
+
+JALANKAN SEKALI MANUAL:  run_once.bat
+   Menjalankan 1 sesi langsung (bisa tambah --start 317 --end 339 bila ingin range manual).
 
 Perintah lain (di CMD, folder program):
-   python automation_alc.py --start 317 --end 335
-   python automation_alc.py --only upload        hanya upload hasil download hari ini
+   python automation_alc.py --daemon --run-now   langsung jalan 1x lalu lanjut jadwal 24/7
+   python automation_alc.py --once --start 317 --end 335
+   python automation_alc.py --only upload        hanya upload hasil download terbaru hari ini
    python automation_alc.py --only sheet         hanya update spreadsheet
    python automation_alc.py --date 2026-12-07    paksa periode minggu tanggal tsb
    python automation_alc.py --vin-file failed_vins.txt
+   python automation_alc.py --resume --run-dir hasil_download\2026-12-02\0730
 
 ------------------------------------------------------------
 ATURAN YANG DIPAKAI PROGRAM

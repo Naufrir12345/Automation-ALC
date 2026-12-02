@@ -28,6 +28,115 @@ from engine.common import (MS, log, first_present, visible, rx, pause_for_user, 
 CATEGORIES = ("Process", "Part", "Repair")
 
 
+_RE_DRIVE_PROC = re.compile(r"^(?:\[loaded\]\s*)?vin\s+(\d{3})v\d+\.xlsx$", re.I)
+_RE_DRIVE_REPAIR = re.compile(r"^(?:\[loaded\]\s*)?history-repair_[A-Za-z0-9]*?(\d{6})_\d+\.xlsx$", re.I)
+
+
+def extract_serials_from_names(proc_names, repair_names=(), default_base=0):
+    """Ekstrak dan urutkan serial 6-digit dari daftar nama file Process & Repair di Drive."""
+    code_to_serial = {}
+    repair_serials = set()
+    for n in repair_names:
+        m = _RE_DRIVE_REPAIR.match(n.strip())
+        if m:
+            s = int(m.group(1))
+            repair_serials.add(s)
+            code_to_serial[s % 1000] = max(code_to_serial.get(s % 1000, -1), s)
+
+    proc_codes = []
+    for n in proc_names:
+        m = _RE_DRIVE_PROC.match(n.strip())
+        if m:
+            proc_codes.append(int(m.group(1)))
+
+    if not proc_codes and not repair_serials:
+        return []
+
+    hint_high = max(repair_serials) if repair_serials else max(0, int(default_base))
+    base = (hint_high // 1000) * 1000
+    has_high = any(c >= 800 for c in proc_codes)
+    has_low = any(c < 200 for c in proc_codes)
+
+    resolved = set(repair_serials)
+    for c in proc_codes:
+        if c in code_to_serial:
+            resolved.add(code_to_serial[c])
+        elif has_high and has_low and c < 200:
+            resolved.add(base + 1000 + c)
+        else:
+            resolved.add(base + c)
+    return sorted(resolved)
+
+
+def _resolve_drive_vin_range(list_periods_fn, read_names_fn, wk_start, wk_end, cfg, local_hint=0):
+    """Tentukan range serial VIN otomatis berdasarkan isi folder Google Drive periode ini / terakhir."""
+    proc_map = list_periods_fn("Process")
+    parsed = []
+    for name, handle in proc_map.items():
+        rng = P.parse_period(name)
+        if rng:
+            parsed.append((rng[1], rng[0], name, handle))
+    parsed.sort(reverse=True)
+
+    rep_map = list_periods_fn("Repair")
+    current_name = P.find_matching(list(proc_map), wk_start, wk_end)
+    hint_high = max(int(local_hint or 0), int(getattr(cfg, "SERIAL_START", 0)))
+
+    def read_folder_serials(pname):
+        p_handle = proc_map.get(pname)
+        p_names = read_names_fn(p_handle) if p_handle is not None else []
+        rng = P.parse_period(pname)
+        r_name = P.find_matching(list(rep_map), rng[0], rng[1]) if rng else None
+        r_handle = rep_map.get(r_name) if r_name else None
+        r_names = read_names_fn(r_handle) if r_handle is not None else []
+        return extract_serials_from_names(p_names, r_names, default_base=hint_high)
+
+    if current_name:
+        cur_serials = read_folder_serials(current_name)
+        if cur_serials:
+            min_s, max_s = cur_serials[0], cur_serials[-1]
+            lookback = max(0, int(getattr(cfg, "AUTO_LOOKBACK_VINS", 0)))
+            start = max(min_s, max_s - lookback + 1) if lookback > 0 else min_s
+            return {
+                "source": "current_week",
+                "folder": current_name,
+                "drive_min": min_s,
+                "drive_max": max_s,
+                "start": start,
+                "known_max": max_s,
+                "count": len(cur_serials),
+            }
+
+    for _, _, pname, _ in parsed:
+        if pname == current_name:
+            continue
+        prev_serials = read_folder_serials(pname)
+        if prev_serials:
+            prev_max = prev_serials[-1]
+            overlap = max(0, int(getattr(cfg, "AUTO_NEW_WEEK_OVERLAP", 0)))
+            start = max(1, prev_max + 1 - overlap)
+            known_max = prev_max if overlap > 0 else start - 1
+            return {
+                "source": "previous_week",
+                "folder": pname,
+                "drive_min": prev_serials[0],
+                "drive_max": prev_max,
+                "start": start,
+                "known_max": known_max,
+                "count": len(prev_serials),
+            }
+
+    return {
+        "source": "fallback",
+        "folder": None,
+        "drive_min": None,
+        "drive_max": None,
+        "start": int(getattr(cfg, "SERIAL_START", 1)),
+        "known_max": int(getattr(cfg, "SERIAL_END", getattr(cfg, "SERIAL_START", 1))),
+        "count": 0,
+    }
+
+
 def category_of(filename):
     n = filename.lower()
     if n.startswith("history-repair_") and n.endswith(".xlsx"):
@@ -76,6 +185,13 @@ class LocalDrive:
                 tmp.replace(dest)
             done.append(fname)
         return done, []
+
+    def inspect_vin_range(self, wk_start, wk_end, local_hint=0):
+        return _resolve_drive_vin_range(
+            lambda cat: {d.name: d for d in self.roots[cat].iterdir() if d.is_dir()},
+            lambda folder: [f.name for f in folder.iterdir() if f.is_file()],
+            wk_start, wk_end, self.c, local_hint=local_hint,
+        )
 
 
 # ====================================================================== BROWSER
@@ -469,6 +585,13 @@ class BrowserDrive:
         safe_screenshot(page, self.err_dir / "drive_upload_timeout.png")
         log(f"   ! Batas waktu tunggu upload ({timeout:.0f} dtk) habis, lanjut verifikasi")
         return "timeout"
+
+    def inspect_vin_range(self, wk_start, wk_end, local_hint=0):
+        def read_names(fid):
+            self.open_folder(fid)
+            return self.names(scroll=True)
+
+        return _resolve_drive_vin_range(self.list_periods, read_names, wk_start, wk_end, self.c, local_hint=local_hint)
 
 
 def make_drive(cfg, page, interactive, err_dir):

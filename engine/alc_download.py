@@ -321,12 +321,24 @@ class AlcDownloader:
         return self.grab(dl_btn.click)
 
     # ------------------------------------------------------------ per VIN
-    def process_serial(self, serial6):
-        have = self.files_for(serial6)
-        need = [k for k in ("vin", "part", "repair") if have[k] is None]
-        if not need:
-            return "SKIP", "sudah lengkap"
+    def _clear_repair_files(self, serial6):
+        for old in self.out.glob(f"history-repair_*{serial6}_*.xlsx"):
+            try:
+                old.unlink()
+            except Exception:
+                pass
+
+    def process_serial(self, serial6, replace=False):
+        if replace:
+            need = ["vin", "part", "repair"]
+        else:
+            have = self.files_for(serial6)
+            need = [k for k in ("vin", "part", "repair") if have[k] is None]
+            if not need:
+                return "SKIP", "sudah lengkap"
         vin = self.open_vin(serial6)
+        if replace:
+            self._clear_repair_files(serial6)
         steps = {"vin": self.dl_vin_process, "part": self.dl_part, "repair": self.dl_repair}
         got, errs = [], []
         for k in need:
@@ -342,7 +354,39 @@ class AlcDownloader:
             raise RuntimeError(f"berhasil [{' | '.join(got) or '-'}] gagal [{'; '.join(errs)}]")
         return "OK", " | ".join(got)
 
-    def run(self, serials):
+    def _attempt_serial(self, s, replace=False):
+        """Jalankan download + retry untuk satu serial. Return (status, note, not_found_bool)."""
+        status, note, not_found = "FAIL", "", False
+        for attempt in range(1, self.c.MAX_RETRY + 2):
+            try:
+                status, note = self.process_serial(s, replace=replace)
+                return status, note, False
+            except Exception as e:
+                note = f"{type(e).__name__}: {str(e).splitlines()[0][:220]}"
+                if is_closed_error(e) and hasattr(self.sess, "restart"):
+                    self.sess.restart()
+                    try:
+                        self.ensure_logged_in()
+                    except Exception as e2:
+                        note += f" | login ulang gagal: {str(e2)[:80]}"
+                    if attempt <= self.c.MAX_RETRY:
+                        continue
+                safe_screenshot(self.page, self.err_dir / f"{s}_try{attempt}.png")
+                if isinstance(e, VinNotFound):
+                    not_found = True
+                    break  # semua prefix sudah dicoba, tidak perlu retry
+                if attempt <= self.c.MAX_RETRY:
+                    log(f"   ! {s} gagal (percobaan {attempt}): {note} -> ulangi")
+                    time.sleep(2)
+        return status, note, not_found
+
+    @staticmethod
+    def _write_csv_row(w, fh, s, status, note):
+        w.writerow([datetime.now().isoformat(timespec="seconds"),
+                    sanitize_csv_cell(s), sanitize_csv_cell(status), sanitize_csv_cell(note)])
+        fh.flush()
+
+    def run(self, serials, replace=False):
         """Download semua serial. Return dict serial -> status."""
         log_path = self.out / "log_download.csv"
         new = not log_path.exists()
@@ -354,31 +398,76 @@ class AlcDownloader:
             if new:
                 w.writerow(["waktu", "serial", "status", "keterangan"])
             for i, s in enumerate(serials, 1):
-                status, note = "FAIL", ""
-                for attempt in range(1, self.c.MAX_RETRY + 2):
-                    try:
-                        status, note = self.process_serial(s)
-                        break
-                    except Exception as e:
-                        note = f"{type(e).__name__}: {str(e).splitlines()[0][:220]}"
-                        if is_closed_error(e) and hasattr(self.sess, "restart"):
-                            self.sess.restart()
-                            try:
-                                self.ensure_logged_in()
-                            except Exception as e2:
-                                note += f" | login ulang gagal: {str(e2)[:80]}"
-                            if attempt <= self.c.MAX_RETRY:
-                                continue
-                        safe_screenshot(self.page, self.err_dir / f"{s}_try{attempt}.png")
-                        if isinstance(e, VinNotFound):
-                            break  # semua prefix sudah dicoba, tidak perlu retry
-                        if attempt <= self.c.MAX_RETRY:
-                            log(f"   ! {s} gagal (percobaan {attempt}): {note} -> ulangi")
-                            time.sleep(2)
+                status, note, _ = self._attempt_serial(s, replace=replace)
                 results[s] = (status, note)
-                w.writerow([datetime.now().isoformat(timespec="seconds"),
-                            sanitize_csv_cell(s), sanitize_csv_cell(status), sanitize_csv_cell(note)])
-                fh.flush()
+                self._write_csv_row(w, fh, s, status, note)
                 eta = (time.time() - t0) / i * (len(serials) - i) / 60
                 log(f"[{i}/{len(serials)}] {s} {status} - {note} | ETA ~{eta:.0f} mnt")
         return results
+
+    def run_auto(self, start_serial, known_max, stop_after_misses=3, max_probe=200, replace=True):
+        """Download dari start_serial s/d known_max, lalu scan maju sampai N serial berturut-turut tidak ada.
+        Return (results_dict, discovered_serials_list)."""
+        width = int(self.c.SERIAL_WIDTH)
+        log_path = self.out / "log_download.csv"
+        new = not log_path.exists()
+        results = {}
+        discovered = []
+        t0 = time.time()
+        self.ensure_logged_in()
+
+        with open(log_path, "a", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            if new:
+                w.writerow(["waktu", "serial", "status", "keterangan"])
+
+            # Fase 1: range yang sudah diketahui ada di Drive (start_serial .. known_max)
+            known_list = [f"{n:0{width}d}" for n in range(start_serial, known_max + 1)] if start_serial <= known_max else []
+            for i, s in enumerate(known_list, 1):
+                status, note, _ = self._attempt_serial(s, replace=replace)
+                results[s] = (status, note)
+                discovered.append(s)
+                self._write_csv_row(w, fh, s, status, note)
+                eta = (time.time() - t0) / i * (len(known_list) - i) / 60
+                log(f"[{i}/{len(known_list)}] {s} {status} - {note} | ETA ~{eta:.0f} mnt")
+
+            # Fase 2: probe maju mencari VIN baru setelah known_max
+            probe_start = max(start_serial, known_max + 1)
+            misses = 0
+            pending_misses = []
+            last_found = known_list[-1] if known_list else None
+            log(f"Auto-scan VIN baru mulai dari serial {probe_start:0{width}d} "
+                f"(berhenti setelah {stop_after_misses}x berturut-turut tidak ditemukan)...")
+            for offset in range(max_probe):
+                s = f"{probe_start + offset:0{width}d}"
+                status, note, not_found = self._attempt_serial(s, replace=replace)
+                if not_found:
+                    misses += 1
+                    pending_misses.append((s, note))
+                    log(f"[probe +{offset + 1}] {s} TIDAK ADA ({misses}/{stop_after_misses})")
+                    if misses >= stop_after_misses:
+                        for ms, mnote in pending_misses:
+                            self._write_csv_row(w, fh, ms, "END", mnote)
+                        log(f"Auto-scan selesai: {stop_after_misses} serial berturut-turut tidak ditemukan"
+                            + (f" (VIN terakhir ditemukan: {last_found})" if last_found else ""))
+                        break
+                    continue
+
+                # Jika sebelumnya ada miss yang ternyata hanya celah sebelum VIN valid, catat sebagai FAIL
+                for ms, mnote in pending_misses:
+                    results[ms] = ("FAIL", mnote)
+                    discovered.append(ms)
+                    self._write_csv_row(w, fh, ms, "FAIL", mnote)
+                pending_misses.clear()
+                misses = 0
+                last_found = s
+                results[s] = (status, note)
+                discovered.append(s)
+                self._write_csv_row(w, fh, s, status, note)
+                log(f"[probe +{offset + 1}] {s} {status} - {note}")
+            else:
+                for ms, mnote in pending_misses:
+                    self._write_csv_row(w, fh, ms, "END", mnote)
+                log(f"Auto-scan mencapai batas AUTO_MAX_PROBE_VINS={max_probe}")
+
+        return results, discovered

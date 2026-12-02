@@ -11,9 +11,9 @@ from datetime import datetime
 
 from playwright.sync_api import TimeoutError as PWTimeout
 
-from common import (MS, log, first_present, visible, safe_screenshot, is_closed_error,
-                    validate_https_url, same_origin, sanitize_token, safe_filename,
-                    safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell)
+from engine.common import (MS, log, first_present, visible, safe_screenshot, is_closed_error,
+                           validate_https_url, same_origin, sanitize_token, safe_filename,
+                           safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell)
 
 RE_DOWNLOAD = re.compile(r"^\s*Download\s*$", re.I)
 RE_EXPORT = re.compile(r"^\s*Export\s*$", re.I)
@@ -113,6 +113,8 @@ class AlcDownloader:
             page.get_by_placeholder(re.compile("mail", re.I)),
             page.locator('input:not([type="password"]):not([type="hidden"])'),
         )
+        if email_box is None:
+            raise RuntimeError("Kolom email ALC tidak ditemukan di halaman login.")
         email_box.fill(self.c.ALC_EMAIL)
         pwd_box.fill(self.password)
         page.get_by_role("button", name=RE_LOGIN).first.click()

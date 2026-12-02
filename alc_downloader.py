@@ -34,11 +34,11 @@ except ImportError:
     sys.exit("Playwright belum terpasang. Jalankan: python -m pip install playwright")
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE / "engine"))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 import config as C  # noqa: E402
-from common import (validate_https_url, same_origin, sanitize_token, safe_filename,  # noqa: E402
-                    safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell)
+from engine.common import (validate_https_url, same_origin, sanitize_token, safe_filename,  # noqa: E402
+                           safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell)
 
 _BASE_RAW = getattr(C, "ALC_BASE_URL", None) or getattr(C, "BASE_URL", "")
 _EMAIL = getattr(C, "ALC_EMAIL", None) or getattr(C, "EMAIL", "")
@@ -161,6 +161,8 @@ def login(page, password):
         page.get_by_placeholder(re.compile("mail", re.I)),
         page.locator('input:not([type="password"]):not([type="hidden"])'),
     )
+    if email_box is None:
+        raise RuntimeError("Kolom email ALC tidak ditemukan di halaman login.")
     email_box.fill(_EMAIL)
     pwd_box.fill(password)
     page.get_by_role("button", name=RE_LOGIN).first.click()

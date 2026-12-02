@@ -21,9 +21,9 @@ from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PWTimeout
 
-import period as P
-from common import (MS, log, first_present, visible, rx, pause_for_user, safe_screenshot,
-                    google_signed_out, validate_https_url, safe_filename, safe_resolve_under, sanitize_token)
+from engine import period as P
+from engine.common import (MS, log, first_present, visible, rx, pause_for_user, safe_screenshot,
+                           google_signed_out, validate_https_url, safe_filename, safe_resolve_under, sanitize_token)
 
 CATEGORIES = ("Process", "Part", "Repair")
 

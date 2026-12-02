@@ -25,19 +25,21 @@ from datetime import date, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE / "engine"))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
     sys.exit("Playwright belum terpasang. Jalankan: python -m pip install playwright")
 
-import period as P  # noqa: E402
-from common import (log, header, ask_yes, set_log_file, pause_for_user, BrowserSession,  # noqa: E402
-                    google_signed_out, validate_https_url, sanitize_token, safe_resolve_under)
-from alc_download import AlcDownloader  # noqa: E402
-from drive_upload import make_drive, category_of, CATEGORIES  # noqa: E402
-from sheet_update import SheetUpdater  # noqa: E402
+from engine import period as P  # noqa: E402
+from engine.common import (log, header, ask_yes, set_log_file, get_log_file, pause_for_user,  # noqa: E402
+                           BrowserSession, google_signed_out, validate_https_url, sanitize_token,
+                           safe_resolve_under)
+from engine.alc_download import AlcDownloader  # noqa: E402
+from engine.drive_upload import make_drive, category_of, CATEGORIES  # noqa: E402
+from engine.sheet_update import SheetUpdater  # noqa: E402
 
 APP = "Automation ALC System"
 VERSION = "1.0.6"
@@ -49,6 +51,8 @@ def load_config(path):
     if cfg_path.suffix.lower() != ".py" or not cfg_path.is_file():
         raise RuntimeError(f"File konfigurasi tidak valid: {cfg_path}")
     spec = importlib.util.spec_from_file_location("aas_config", str(cfg_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Gagal memuat file konfigurasi: {cfg_path}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -289,7 +293,7 @@ def main():
             # ---------- PRA-CEK: login Google, sheet & folder periode (sebelum download panjang)
             if steps["upload"] or steps["sheet"]:
                 header("PRA-CEK  Google Drive & Spreadsheet")
-                if c.DRIVE_MODE == "browser":
+                if drive is not None and c.DRIVE_MODE == "browser":
                     procs = drive.list_periods("Process")
                     log(f"Drive OK. Periode di Process: {len(procs)} folder")
                 sheet.open()
@@ -323,7 +327,7 @@ def main():
                 log(f"Download selesai: OK {cnt.get('OK', 0)} | SKIP {cnt.get('SKIP', 0)} | GAGAL {cnt.get('FAIL', 0)}")
 
             # ---------- 2. UPLOAD
-            if steps["upload"]:
+            if steps["upload"] and drive is not None:
                 header(f"TAHAP 2  Upload ke Google Drive - periode '{label}'")
                 groups, incomplete = collect_upload_files(run_dir, serials, c)
                 if incomplete:
@@ -363,6 +367,8 @@ def main():
                 sheet.open()
                 sheet.activate(target_tab)
                 log(f"Sheet aktif: '{sheet.active_tab() or target_tab}'")
+                res = None
+                folders = set()
                 if args.dry_run:
                     log("DRY RUN: berhenti sebelum klik menu ALC Recap.")
                     summary["sheet"] = {"status": "DRY_RUN"}
@@ -444,9 +450,9 @@ def run_safely():
         log("Detail teknis tersimpan di log_proses.txt pada folder hasil hari ini.")
         try:
             import traceback
-            from common import _LOG_FILE
-            if _LOG_FILE:
-                with open(_LOG_FILE, "a", encoding="utf-8") as fh:
+            log_file = get_log_file()
+            if log_file:
+                with open(log_file, "a", encoding="utf-8") as fh:
                     traceback.print_exc(file=fh)
         except Exception:
             pass

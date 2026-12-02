@@ -90,6 +90,10 @@ def set_log_file(path):
     _LOG_FILE = Path(path)
 
 
+def get_log_file():
+    return _LOG_FILE
+
+
 def log(msg, level=""):
     line = f"[{datetime.now():%H:%M:%S}] {level}{msg}"
     print(line, flush=True)
@@ -218,34 +222,41 @@ class BrowserSession:
         self.start()
 
     def start(self):
-        self.ctx = launch_browser(self.p, self.cfg, self.headless, self.slowmo)
-        self.ctx.set_default_timeout(self.cfg.TIMEOUT_PAGE * MS)
-        self._page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        ctx = launch_browser(self.p, self.cfg, self.headless, self.slowmo)
+        ctx.set_default_timeout(self.cfg.TIMEOUT_PAGE * MS)
+        self.ctx = ctx
+        self._page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
     @property
     def page(self):
         if self._page is None or self._page.is_closed():
             try:
-                self._page = self.ctx.new_page()
+                if self.ctx is None:
+                    self.start()
+                else:
+                    self._page = self.ctx.new_page()
             except Exception:
                 self.restart()
+        assert self._page is not None
         return self._page
 
     def restart(self):
         self.restarts += 1
         log(f"   Browser tertutup/crash -> membuka ulang browser (ke-{self.restarts})")
-        try:
-            self.ctx.close()
-        except Exception:
-            pass
+        if self.ctx is not None:
+            try:
+                self.ctx.close()
+            except Exception:
+                pass
         time.sleep(2)
         self.start()
 
     def close(self):
-        try:
-            self.ctx.close()
-        except Exception:
-            pass
+        if self.ctx is not None:
+            try:
+                self.ctx.close()
+            except Exception:
+                pass
 
 
 def is_closed_error(e):

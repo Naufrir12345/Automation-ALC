@@ -19,9 +19,9 @@ from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PWTimeout
 
-import period as P
-from common import (MS, log, first_present, visible, rx, pause_for_user, safe_screenshot,
-                    google_signed_out, validate_https_url)
+from engine import period as P
+from engine.common import (MS, log, first_present, visible, rx, pause_for_user, safe_screenshot,
+                           google_signed_out, validate_https_url)
 
 RE_RUNNING = re.compile(r"(Menjalankan skrip|Running script)", re.I)
 
@@ -276,7 +276,7 @@ class SheetUpdater:
         elif norm(info["sheet"]) != norm(target_tab) and not P.same_period(info["sheet"], target_tab):
             problems.append(f"sheet di pratinjau '{info['sheet']}' bukan sheet target '{target_tab}'")
         if expected and self.c.STRICT_PREVIEW_CHECK:
-            if info["process"] is None:
+            if info["process"] is None or info["part"] is None or info["repair"] is None:
                 problems.append("baris 'Sumber' tidak terbaca")
             else:
                 for k in ("process", "part", "repair"):
@@ -298,7 +298,7 @@ class SheetUpdater:
                 log(f"   Klik ALC Recap > Update Sheet Aktif dari Drive (putaran {rnd})")
                 self.click_update_menu()
             d, txt = self.wait_dialog(self.c.SHEET_DIALOG_TIMEOUT)
-            if d is None:
+            if d is None or txt is None:
                 safe_screenshot(self.page, self.err_dir / f"sheet_no_dialog_{rnd}.png")
                 log("   ! Tidak ada dialog setelah batas waktu -> klik menu lagi")
                 need_click = True

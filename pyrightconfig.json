@@ -1,0 +1,19 @@
+{
+  "include": [
+    "alc_downloader.py",
+    "automation_alc.py",
+    "config.py",
+    "engine"
+  ],
+  "exclude": [
+    "browser_profile",
+    "hasil_download",
+    "__pycache__"
+  ],
+  "extraPaths": [
+    ".",
+    "engine"
+  ],
+  "pythonVersion": "3.14",
+  "typeCheckingMode": "basic"
+}

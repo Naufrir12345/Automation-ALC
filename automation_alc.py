@@ -39,7 +39,8 @@ except ImportError:
 from engine import period as P  # noqa: E402
 from engine.common import (log, header, ask_yes, set_log_file, get_log_file, pause_for_user,  # noqa: E402
                            BrowserSession, google_signed_out, validate_https_url, sanitize_token,
-                           safe_resolve_under, format_bar, status_line, clear_status_line, spinner_char)
+                           safe_resolve_under, format_bar, status_line, clear_status_line, spinner_char,
+                           prevent_sleep)
 from engine.alc_download import AlcDownloader  # noqa: E402
 from engine.drive_upload import make_drive, category_of, CATEGORIES  # noqa: E402
 from engine.network import NetworkManager, is_network_error  # noqa: E402
@@ -650,34 +651,38 @@ def run_daemon(args, c):
         _daemon_log(daemon_log_path, "Menjalankan sesi awal (--run-now)...")
         execute_slot(now_dt.strftime("now_%H%M"), now_dt)
 
-    while True:
-        now_dt = datetime.now(tz)
-        slot_dt, slot_key, is_due = next_schedule_slot(now_dt, allowed_days, slots, grace, executed)
-        if not is_due:
-            wait_sec = max(1, int((slot_dt - now_dt).total_seconds()))
-            hrs, rem = divmod(wait_sec, 3600)
-            mins = rem // 60
-            day_id = DAY_NAMES_ID[slot_dt.weekday()]
-            _daemon_log(daemon_log_path,
-                        f"Menunggu jadwal berikutnya: {day_id} {slot_dt:%d %b %Y %H:%M} "
-                        f"(~{hrs} jam {mins} menit lagi)...")
-            tick = 0
-            while True:
-                now_dt = datetime.now(tz)
-                remaining = (slot_dt - now_dt).total_seconds()
-                if remaining <= 0:
-                    clear_status_line()
-                    break
-                r_int = int(remaining)
-                rh, rrem = divmod(r_int, 3600)
-                rm, rs = divmod(rrem, 60)
-                status_line(f"Menunggu {day_id} {slot_key[1]} WIB | sisa {rh:02d}:{rm:02d}:{rs:02d} {spinner_char(tick)}")
-                tick += 1
-                time.sleep(min(5, remaining))
-        executed.add(slot_key)
-        slot_tag = slot_key[1].replace(":", "")
-        _daemon_log(daemon_log_path, f"Memulai jadwal {DAY_NAMES_ID[slot_dt.weekday()]} {slot_key[1]}...")
-        execute_slot(slot_tag, datetime.now(tz))
+    prevent_sleep(True)
+    try:
+        while True:
+            now_dt = datetime.now(tz)
+            slot_dt, slot_key, is_due = next_schedule_slot(now_dt, allowed_days, slots, grace, executed)
+            if not is_due:
+                wait_sec = max(1, int((slot_dt - now_dt).total_seconds()))
+                hrs, rem = divmod(wait_sec, 3600)
+                mins = rem // 60
+                day_id = DAY_NAMES_ID[slot_dt.weekday()]
+                _daemon_log(daemon_log_path,
+                            f"Menunggu jadwal berikutnya: {day_id} {slot_dt:%d %b %Y %H:%M} "
+                            f"(~{hrs} jam {mins} menit lagi)...")
+                tick = 0
+                while True:
+                    now_dt = datetime.now(tz)
+                    remaining = (slot_dt - now_dt).total_seconds()
+                    if remaining <= 0:
+                        clear_status_line()
+                        break
+                    r_int = int(remaining)
+                    rh, rrem = divmod(r_int, 3600)
+                    rm, rs = divmod(rrem, 60)
+                    status_line(f"Menunggu {day_id} {slot_key[1]} WIB | sisa {rh:02d}:{rm:02d}:{rs:02d} {spinner_char(tick)}")
+                    tick += 1
+                    time.sleep(min(5, remaining))
+            executed.add(slot_key)
+            slot_tag = slot_key[1].replace(":", "")
+            _daemon_log(daemon_log_path, f"Memulai jadwal {DAY_NAMES_ID[slot_dt.weekday()]} {slot_key[1]}...")
+            execute_slot(slot_tag, datetime.now(tz))
+    finally:
+        prevent_sleep(False)
 
 
 def main():

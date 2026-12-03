@@ -38,7 +38,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import config as C  # noqa: E402
 from engine.common import (validate_https_url, same_origin, sanitize_token, safe_filename,  # noqa: E402
-                           safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell)
+                           safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell, CHECK_VISIBILITY_POLYFILL)
 
 _BASE_RAW = getattr(C, "ALC_BASE_URL", None) or getattr(C, "BASE_URL", "")
 _EMAIL = getattr(C, "ALC_EMAIL", None) or getattr(C, "EMAIL", "")
@@ -451,6 +451,7 @@ def main():
         ctx = browser.new_context(accept_downloads=True,
                                   ignore_https_errors=bool(getattr(C, "IGNORE_HTTPS_ERRORS", False)),
                                   viewport={"width": 1440, "height": 900})
+        ctx.add_init_script(CHECK_VISIBILITY_POLYFILL)
         ctx.set_default_timeout(C.TIMEOUT_PAGE * MS)
         page = ctx.new_page()
 

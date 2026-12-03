@@ -217,6 +217,33 @@ def _clear_history(profile):
                 pass
 
 
+CHECK_VISIBILITY_POLYFILL = """
+if (typeof Element !== 'undefined' && !Element.prototype.checkVisibility) {
+  Element.prototype.checkVisibility = function(opts) {
+    if (!this.isConnected) return false;
+    const style = window.getComputedStyle(this);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    if (opts && opts.checkOpacity && parseFloat(style.opacity) === 0) return false;
+    return !!(this.offsetWidth || this.offsetHeight || this.getClientRects().length);
+  };
+}
+"""
+
+
+def prevent_sleep(active=True):
+    """Cegah Windows NUC masuk mode Sleep saat daemon berjalan (tanpa mematikan layar)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        es_continuous = 0x80000000
+        es_system_required = 0x00000001
+        flags = (es_continuous | es_system_required) if active else es_continuous
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:
+        pass
+
+
 def launch_browser(p, cfg, headless=False, slowmo=0):
     """Satu browser dengan profil tersimpan (login Google & ALC diingat antar-run)."""
     profile = Path(cfg.BROWSER_PROFILE_DIR)
@@ -239,8 +266,9 @@ def launch_browser(p, cfg, headless=False, slowmo=0):
     )
     try:
         if cfg.BROWSER_CHANNEL:
-            return p.chromium.launch_persistent_context(str(profile), channel=cfg.BROWSER_CHANNEL, **kw)
-        return p.chromium.launch_persistent_context(str(profile), **kw)
+            ctx = p.chromium.launch_persistent_context(str(profile), channel=cfg.BROWSER_CHANNEL, **kw)
+        else:
+            ctx = p.chromium.launch_persistent_context(str(profile), **kw)
     except Exception as e:
         msg = str(e)
         low = msg.lower()
@@ -248,7 +276,9 @@ def launch_browser(p, cfg, headless=False, slowmo=0):
             sys.exit("Profil browser sedang dipakai jendela Edge lain (misalnya dari setup_login_google.bat).\n"
                      "Tutup jendela Edge tersebut lalu jalankan ulang.")
         log(f"Gagal membuka {cfg.BROWSER_CHANNEL}: {msg.splitlines()[0]} -> coba Chromium bawaan")
-        return p.chromium.launch_persistent_context(str(profile), **kw)
+        ctx = p.chromium.launch_persistent_context(str(profile), **kw)
+    ctx.add_init_script(CHECK_VISIBILITY_POLYFILL)
+    return ctx
 
 
 class BrowserSession:

@@ -172,7 +172,11 @@ class SheetUpdater:
         return out
 
     def resolve_tab(self, start, end):
-        return P.find_matching(self.tab_names(), start, end, strip_prefix=self.c.SHEET_PREFIX)
+        vis = self.tab_names(visible_only=True)
+        hit = P.find_matching(vis, start, end, strip_prefix=self.c.SHEET_PREFIX)
+        if hit:
+            return hit
+        return P.find_matching(self.tab_names(visible_only=False), start, end, strip_prefix=self.c.SHEET_PREFIX)
 
     def active_tab(self):
         loc = self.page.locator(".docs-sheet-active-tab .docs-sheet-tab-name")

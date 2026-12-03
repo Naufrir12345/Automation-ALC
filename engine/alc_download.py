@@ -370,6 +370,7 @@ class AlcDownloader:
         steps = {"vin": self.dl_vin_process, "part": self.dl_part, "repair": self.dl_repair}
         got, errs = [], []
         for k in need:
+            status_line(f"Mengunduh serial {serial6} ({k})...")
             try:
                 got.append(steps[k](vin))
             except Exception as e:

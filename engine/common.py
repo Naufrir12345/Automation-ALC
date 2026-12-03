@@ -1,5 +1,6 @@
 """Utilitas bersama: logging, helper locator, peluncuran browser, jeda manual, validasi keamanan."""
 import re
+import shutil
 import sys
 import time
 from datetime import datetime
@@ -124,10 +125,11 @@ def status_line(msg):
     global _STATUS_LEN
     if not sys.stdout.isatty():
         return
+    cols = max(40, shutil.get_terminal_size((80, 24)).columns - 1)
     txt = f"[{datetime.now():%H:%M:%S}] {msg}"
-    if len(txt) > 96:
-        txt = txt[:93] + "..."
-    pad = max(0, _STATUS_LEN - len(txt))
+    if len(txt) > cols:
+        txt = txt[:max(10, cols - 3)] + "..."
+    pad = max(0, min(_STATUS_LEN, cols) - len(txt))
     sys.stdout.write("\r" + txt + (" " * pad))
     sys.stdout.flush()
     _STATUS_LEN = len(txt)
@@ -240,6 +242,22 @@ def prevent_sleep(active=True):
         es_system_required = 0x00000001
         flags = (es_continuous | es_system_required) if active else es_continuous
         ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:
+        pass
+
+
+def disable_console_quick_edit():
+    """Matikan QuickEdit Mode di Windows CMD agar klik mouse tidak membekukan program ('Select')."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        handle = k32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            new_mode = (mode.value & ~0x0040) | 0x0080  # -ENABLE_QUICK_EDIT_MODE +ENABLE_EXTENDED_FLAGS
+            k32.SetConsoleMode(handle, new_mode)
     except Exception:
         pass
 

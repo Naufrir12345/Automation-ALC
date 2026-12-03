@@ -38,7 +38,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import config as C  # noqa: E402
 from engine.common import (validate_https_url, same_origin, sanitize_token, safe_filename,  # noqa: E402
-                           safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell, CHECK_VISIBILITY_POLYFILL)
+                           safe_resolve_under, verify_xlsx_bytes, sanitize_csv_cell,
+                           CHECK_VISIBILITY_POLYFILL, disable_console_quick_edit)
 
 _BASE_RAW = getattr(C, "ALC_BASE_URL", None) or getattr(C, "BASE_URL", "")
 _EMAIL = getattr(C, "ALC_EMAIL", None) or getattr(C, "EMAIL", "")
@@ -415,6 +416,7 @@ def process_vin(page, vin, out, password):
 
 
 def main():
+    disable_console_quick_edit()
     ap = argparse.ArgumentParser(description="ALC Mazda bulk VIN traceability downloader")
     ap.add_argument("--start", type=int, help="serial awal (override config)")
     ap.add_argument("--end", type=int, help="serial akhir (override config)")

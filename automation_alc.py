@@ -40,7 +40,7 @@ from engine import period as P  # noqa: E402
 from engine.common import (log, header, ask_yes, set_log_file, get_log_file, pause_for_user,  # noqa: E402
                            BrowserSession, google_signed_out, validate_https_url, sanitize_token,
                            safe_resolve_under, format_bar, status_line, clear_status_line, spinner_char,
-                           prevent_sleep)
+                           prevent_sleep, disable_console_quick_edit)
 from engine.alc_download import AlcDownloader  # noqa: E402
 from engine.drive_upload import make_drive, category_of, CATEGORIES  # noqa: E402
 from engine.network import NetworkManager, is_network_error  # noqa: E402
@@ -686,6 +686,7 @@ def run_daemon(args, c):
 
 
 def main():
+    disable_console_quick_edit()
     args = parse_args()
     c = load_config(args.config)
     if args.login:
